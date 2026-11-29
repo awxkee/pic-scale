@@ -36,7 +36,10 @@ fn ga_horiz_1(start_x: usize, src: &[u16], w0: int16x4_t, store: int32x4_t) -> i
     unsafe {
         const CN: usize = 2;
         let src_ptr = src.get_unchecked((start_x * CN)..);
-        let pixel = vld1_lane_u32::<0>(src_ptr.as_ptr().cast(), vdup_n_u32(0));
+        let pixel = vset_lane_u32::<0>(
+            src_ptr.as_ptr().cast::<u32>().read_unaligned(),
+            vdup_n_u32(0),
+        );
         let s = vreinterpret_s16_u32(pixel);
         vmlal_s16(store, s, w0)
     }
@@ -180,8 +183,10 @@ pub(crate) fn convolve_horizontal_gray_alpha_neon_rows_4_lb_u16(
             while jx + 2 <= bounds_size {
                 let bounds_start = bounds.start + jx;
                 let w_ptr = weights.get_unchecked(jx..);
-                let mut w0 =
-                    vreinterpret_s16_s32(vld1_lane_s32::<0>(w_ptr.as_ptr().cast(), vdup_n_s32(0)));
+                let mut w0 = vreinterpret_s16_s32(vset_lane_s32::<0>(
+                    w_ptr.as_ptr().cast::<i32>().read_unaligned(),
+                    vdup_n_s32(0),
+                ));
                 w0 = vzip1_s16(w0, w0);
                 store_0 = ga_horiz_2(bounds_start, src0, w0, store_0);
                 store_1 = ga_horiz_2(bounds_start, src1, w0, store_1);
@@ -272,8 +277,10 @@ pub(crate) fn convolve_horizontal_gray_alpha_neon_u16_lb_row(
             while jx + 2 <= bounds_size {
                 let bounds_start = bounds.start + jx;
                 let w_ptr = weights.get_unchecked(jx..);
-                let mut w0 =
-                    vreinterpret_s16_s32(vld1_lane_s32::<0>(w_ptr.as_ptr().cast(), vdup_n_s32(0)));
+                let mut w0 = vreinterpret_s16_s32(vset_lane_s32::<0>(
+                    w_ptr.as_ptr().cast::<i32>().read_unaligned(),
+                    vdup_n_s32(0),
+                ));
                 w0 = vzip1_s16(w0, w0);
                 store = ga_horiz_2(bounds_start, src, w0, store);
                 jx += 2;

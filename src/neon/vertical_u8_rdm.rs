@@ -197,8 +197,12 @@ fn convolve_32_items(
         while j + 2 <= bounds.size {
             let py = bounds.start + j;
             let weight = unsafe {
-                vreinterpret_s16_u32(vld1_lane_u32::<0>(
-                    weights.get_unchecked(j..).as_ptr().cast(),
+                vreinterpret_s16_u32(vset_lane_u32::<0>(
+                    weights
+                        .get_unchecked(j..)
+                        .as_ptr()
+                        .cast::<u32>()
+                        .read_unaligned(),
                     vdup_n_u32(0),
                 ))
             };
@@ -288,8 +292,12 @@ fn convolve_16_items(
         while j + 2 <= bounds.size {
             let py = bounds.start + j;
             let weight = unsafe {
-                vreinterpret_s16_u32(vld1_lane_u32::<0>(
-                    weights.get_unchecked(j..).as_ptr().cast(),
+                vreinterpret_s16_u32(vset_lane_u32::<0>(
+                    weights
+                        .get_unchecked(j..)
+                        .as_ptr()
+                        .cast::<u32>()
+                        .read_unaligned(),
                     vdup_n_u32(0),
                 ))
             };

@@ -120,8 +120,12 @@ fn convolve_chunks_16_i16(
             let src_ptr = unsafe { src.get_unchecked((src_stride * py + v_dx)..) };
 
             let w = unsafe {
-                vreinterpret_s16_u32(vld1_lane_u32::<0>(
-                    weights.get_unchecked(j..).as_ptr().cast(),
+                vreinterpret_s16_u32(vset_lane_u32::<0>(
+                    weights
+                        .get_unchecked(j..)
+                        .as_ptr()
+                        .cast::<u32>()
+                        .read_unaligned(),
                     vdup_n_u32(0),
                 ))
             };

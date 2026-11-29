@@ -59,8 +59,10 @@ fn accumulate_4_horiz(store: int16x8_t, ptr: *const u8, weights: int16x8_t) -> i
 #[target_feature(enable = "rdm")]
 fn accumulate_1_horiz(store: int16x8_t, ptr: *const u8, weights: int16x8_t) -> int16x8_t {
     unsafe {
-        let pixel_colors =
-            vreinterpret_u8_u16(vld1_lane_u16::<0>(ptr as *const u16, vdup_n_u16(0)));
+        let pixel_colors = vreinterpret_u8_u16(vset_lane_u16::<0>(
+            ptr.cast::<u16>().read_unaligned(),
+            vdup_n_u16(0),
+        ));
         let lo = expand8_to_14(pixel_colors);
         vqrdmlahq_s16(store, lo, weights)
     }

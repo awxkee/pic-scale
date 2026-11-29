@@ -400,6 +400,7 @@ where
             filter_radius.as_(),
             bounds,
         );
+        filter_weights.trim_fixed_point = function == ResamplingFunction::Hermite;
         filter_weights.repeated_phase = repeated_phase;
         Ok(filter_weights)
     } else {
