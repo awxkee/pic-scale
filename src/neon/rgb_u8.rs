@@ -46,8 +46,12 @@ fn conv_horiz_rgb_4_u8<const D: bool>(
         let src_ptr = src.get_unchecked((start_x * CN)..);
 
         let mut rgb_pixel = vcombine_u8(vld1_u8(src_ptr.as_ptr()), vdup_n_u8(0));
-        rgb_pixel = vreinterpretq_u8_u32(vld1q_lane_u32::<2>(
-            src_ptr.get_unchecked(8..).as_ptr().cast(),
+        rgb_pixel = vreinterpretq_u8_u32(vsetq_lane_u32::<2>(
+            src_ptr
+                .get_unchecked(8..)
+                .as_ptr()
+                .cast::<u32>()
+                .read_unaligned(),
             vreinterpretq_u32_u8(rgb_pixel),
         ));
 
@@ -74,9 +78,16 @@ fn conv_horiz_rgba_2_u8<const D: bool>(
     unsafe {
         const CN: usize = 3;
         let src_ptr = src.get_unchecked((start_x * CN)..);
-        let mut rgb_pixel = vld1_lane_u32::<0>(src_ptr.as_ptr().cast(), vdup_n_u32(0));
-        rgb_pixel = vreinterpret_u32_u16(vld1_lane_u16::<2>(
-            src_ptr.get_unchecked(4..).as_ptr().cast(),
+        let mut rgb_pixel = vset_lane_u32::<0>(
+            src_ptr.as_ptr().cast::<u32>().read_unaligned(),
+            vdup_n_u32(0),
+        );
+        rgb_pixel = vreinterpret_u32_u16(vset_lane_u16::<2>(
+            src_ptr
+                .get_unchecked(4..)
+                .as_ptr()
+                .cast::<u16>()
+                .read_unaligned(),
             vreinterpret_u16_u32(rgb_pixel),
         ));
 
@@ -282,7 +293,8 @@ fn convolve_horizontal_rgb_neon_row_one_impl<const D: bool, const PRECISION: i32
             while jx + 2 <= bounds_size {
                 let w_ptr = weights.get_unchecked(jx..);
                 let bounds_start = bounds.start + jx;
-                let v_weight = vreinterpret_s16_s32(vld1_dup_s32(w_ptr.as_ptr() as *const _));
+                let v_weight =
+                    vreinterpret_s16_s32(vdup_n_s32(w_ptr.as_ptr().cast::<i32>().read_unaligned()));
                 store = conv_horiz_rgba_2_u8::<D>(bounds_start, src, v_weight, store, shuffle_1);
                 jx += 2;
             }

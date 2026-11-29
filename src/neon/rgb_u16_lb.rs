@@ -40,8 +40,8 @@ fn conv_horiz_rgba_1_u16(
     unsafe {
         const CN: usize = 3;
         let src_ptr = src.get_unchecked((start_x * CN)..);
-        let vl0 = vreinterpret_u16_u32(vld1_lane_u32::<0>(
-            src_ptr.as_ptr() as *const _,
+        let vl0 = vreinterpret_u16_u32(vset_lane_u32::<0>(
+            src_ptr.as_ptr().cast::<u32>().read_unaligned(),
             vdup_n_u32(0),
         ));
         let rgba_pixel = vld1_lane_u16::<2>(src_ptr.get_unchecked(2..).as_ptr() as *const _, vl0);
@@ -64,7 +64,14 @@ fn conv_horiz_rgba_2_u16(
         let src_ptr = src.get_unchecked((start_x * CN)..);
 
         let l1 = vld1_u16(src_ptr.as_ptr());
-        let l2 = vld1_lane_u32::<0>(src_ptr.get_unchecked(4..).as_ptr().cast(), vdup_n_u32(0));
+        let l2 = vset_lane_u32::<0>(
+            src_ptr
+                .get_unchecked(4..)
+                .as_ptr()
+                .cast::<u32>()
+                .read_unaligned(),
+            vdup_n_u32(0),
+        );
 
         let hi = vext_u16::<3>(l1, vreinterpret_u16_u32(l2));
 

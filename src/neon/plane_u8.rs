@@ -69,8 +69,8 @@ fn accumulate_8_horiz<const D: bool>(store: int32x4_t, ptr: &[u8], weight: int16
 #[inline(always)]
 fn accumulate_4_horiz<const D: bool>(store: int32x4_t, ptr: &[u8], weight: int16x4_t) -> int32x4_t {
     unsafe {
-        let pixel_colors = vmovl_u8(vreinterpret_u8_u32(vld1_lane_u32::<0>(
-            ptr.as_ptr() as *const u32,
+        let pixel_colors = vmovl_u8(vreinterpret_u8_u32(vset_lane_u32::<0>(
+            ptr.as_ptr().cast::<u32>().read_unaligned(),
             vdup_n_u32(0),
         )));
         let px_16 = vreinterpret_s16_u16(vget_low_u16(pixel_colors));

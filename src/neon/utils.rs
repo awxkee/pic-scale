@@ -141,7 +141,10 @@ pub(crate) fn prefer_vfmaq_lane_f32<const LANE: i32>(
 #[inline(always)]
 pub(crate) unsafe fn load_3b_as_u16x4(src_ptr: *const u8) -> uint16x4_t {
     unsafe {
-        let mut v = vreinterpret_u8_u16(vld1_lane_u16::<0>(src_ptr as *const u16, vdup_n_u16(0)));
+        let mut v = vreinterpret_u8_u16(vset_lane_u16::<0>(
+            src_ptr.cast::<u16>().read_unaligned(),
+            vdup_n_u16(0),
+        ));
         v = vld1_lane_u8::<2>(src_ptr.add(2), v);
         vget_low_u16(vmovl_u8(v))
     }
@@ -151,7 +154,10 @@ pub(crate) unsafe fn load_3b_as_u16x4(src_ptr: *const u8) -> uint16x4_t {
 #[cfg(feature = "rdm")]
 pub(crate) unsafe fn load_3b_as_u8x16(src_ptr: *const u8) -> uint8x16_t {
     unsafe {
-        let v = vreinterpretq_u8_u16(vld1q_lane_u16::<0>(src_ptr as *const u16, vdupq_n_u16(0)));
+        let v = vreinterpretq_u8_u16(vsetq_lane_u16::<0>(
+            src_ptr.cast::<u16>().read_unaligned(),
+            vdupq_n_u16(0),
+        ));
         vld1q_lane_u8::<2>(src_ptr.add(2), v)
     }
 }
@@ -159,7 +165,10 @@ pub(crate) unsafe fn load_3b_as_u8x16(src_ptr: *const u8) -> uint8x16_t {
 #[inline(always)]
 pub(crate) unsafe fn load_4b_as_u16x4(src_ptr: *const u8) -> uint16x4_t {
     unsafe {
-        let j = vreinterpret_u8_u32(vld1_lane_u32::<0>(src_ptr as *const u32, vdup_n_u32(0)));
+        let j = vreinterpret_u8_u32(vset_lane_u32::<0>(
+            src_ptr.cast::<u32>().read_unaligned(),
+            vdup_n_u32(0),
+        ));
         vget_low_u16(vmovl_u8(j))
     }
 }
@@ -167,7 +176,12 @@ pub(crate) unsafe fn load_4b_as_u16x4(src_ptr: *const u8) -> uint16x4_t {
 #[inline(always)]
 #[cfg(feature = "rdm")]
 pub(crate) unsafe fn load_4b_as_u8x8(src_ptr: *const u8) -> uint8x8_t {
-    unsafe { vreinterpret_u8_u32(vld1_lane_u32::<0>(src_ptr as *const u32, vdup_n_u32(0))) }
+    unsafe {
+        vreinterpret_u8_u32(vset_lane_u32::<0>(
+            src_ptr.cast::<u32>().read_unaligned(),
+            vdup_n_u32(0),
+        ))
+    }
 }
 
 #[inline(always)]

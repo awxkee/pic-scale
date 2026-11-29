@@ -270,7 +270,8 @@ fn convolve_horizontal_rgba_neon_rows_4_u8_i16_impl(
             while jx + 2 <= bounds_size {
                 let w_ptr = weights.get_unchecked(jx..);
                 let bounds_start = bounds.start + jx;
-                let v_weight = vreinterpret_s16_s32(vld1_dup_s32(w_ptr.as_ptr() as *const i32));
+                let v_weight =
+                    vreinterpret_s16_s32(vdup_n_s32(w_ptr.as_ptr().cast::<i32>().read_unaligned()));
                 let w0 = vreinterpretq_s16_u8(vqtbl1q_u8(
                     vreinterpretq_u8_s16(vcombine_s16(v_weight, vdup_n_s16(0))),
                     v_w_distribute0,
@@ -416,7 +417,8 @@ fn convolve_horizontal_rgba_neon_row_i16_impl(
             while jx + 2 <= bounds_size {
                 let w_ptr = weights.get_unchecked(jx..);
                 let bounds_start = bounds.start + jx;
-                let v_weight = vreinterpret_s16_s32(vld1_dup_s32(w_ptr.as_ptr() as *const i32));
+                let v_weight =
+                    vreinterpret_s16_s32(vdup_n_s32(w_ptr.as_ptr().cast::<i32>().read_unaligned()));
                 let w0 = vreinterpretq_s16_u8(vqtbl1q_u8(
                     vreinterpretq_u8_s16(vcombine_s16(v_weight, vdup_n_s16(0))),
                     v_w_distribute0,

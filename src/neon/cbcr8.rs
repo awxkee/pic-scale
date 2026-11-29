@@ -70,7 +70,7 @@ fn accumulate_4_horiz(store: int32x4_t, ptr: &[u8], w: int16x8_t) -> int32x4_t {
 #[target_feature(enable = "neon")]
 fn accumulate_1_horiz(store: int32x4_t, ptr: &[u8], w: int16x8_t) -> int32x4_t {
     unsafe {
-        let raw = vld1_lane_u16::<0>(ptr.as_ptr().cast(), vdup_n_u16(0));
+        let raw = vset_lane_u16::<0>(ptr.as_ptr().cast::<u16>().read_unaligned(), vdup_n_u16(0));
         let pixels = u8x8_to_i16x8(vreinterpret_u8_u16(raw));
         vmlal_s16(store, vget_low_s16(pixels), vget_low_s16(w))
     }
