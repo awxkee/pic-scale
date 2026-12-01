@@ -229,4 +229,57 @@ mod tests {
             assert!(worst == 0.0, "{name}: spurious tap of {worst} past support");
         }
     }
+
+    #[test]
+    fn spline_filters_use_exact_support_and_widen_on_downscale() {
+        use crate::ResamplingFunction;
+        use crate::math::WeightsGenerator;
+
+        for (func, radius) in [
+            (ResamplingFunction::Spline16, 2usize),
+            (ResamplingFunction::Spline36, 3usize),
+            (ResamplingFunction::Spline64, 4usize),
+        ] {
+            let filter = func.get_resampling_filter::<f32>();
+            assert_eq!(filter.min_kernel_size, radius as f32);
+            assert!(filter.is_resizable_kernel);
+
+            let up = <u16 as WeightsGenerator<f32>>::make_weights(func, 10, 20).unwrap();
+            assert_eq!(up.kernel_size, radius * 2);
+
+            let down = <u16 as WeightsGenerator<f32>>::make_weights(func, 20, 10).unwrap();
+            assert_eq!(down.kernel_size, radius * 4);
+        }
+    }
+
+    #[test]
+    fn spline36_downscale_antialiasing_attenuates_nyquist() {
+        use crate::{
+            ImageSize, Planar16ImageStore, Planar16ImageStoreMut, ResamplingFunction, Scaler,
+            ThreadingPolicy, WorkloadStrategy,
+        };
+
+        let src_data: Vec<u16> = (0..20).map(|i| if i % 2 == 0 { 0 } else { 1000 }).collect();
+        let mut src = Planar16ImageStore::borrow(&src_data, 20, 1).unwrap();
+        src.bit_depth = 10;
+        let mut dst_data = vec![0u16; 10];
+        let mut dst = Planar16ImageStoreMut::borrow(&mut dst_data, 10, 1).unwrap();
+        dst.bit_depth = 10;
+
+        let mut scaler = Scaler::new(ResamplingFunction::Spline36);
+        scaler.set_workload_strategy(WorkloadStrategy::PreferQuality);
+        scaler.set_threading_policy(ThreadingPolicy::Single);
+        let plan = scaler
+            .plan_planar_resampling16(ImageSize::new(20, 1), ImageSize::new(10, 1), 10)
+            .unwrap();
+        plan.resample(&src, &mut dst).unwrap();
+
+        for (i, &sample) in dst_data[2..8].iter().enumerate() {
+            assert!(
+                (450..=550).contains(&sample),
+                "dst[{}] = {sample}, expected low-pass filtered value near 500",
+                i + 2
+            );
+        }
+    }
 }

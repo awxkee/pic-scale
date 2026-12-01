@@ -245,21 +245,6 @@ impl<T> ResamplingFilter<T> {
         }
     }
 
-    fn new_with_fixed_kernel(
-        kernel: fn(T) -> T,
-        min_kernel_size: f32,
-        is_ewa: bool,
-    ) -> ResamplingFilter<T> {
-        ResamplingFilter::<T> {
-            kernel,
-            window: None,
-            min_kernel_size,
-            is_ewa,
-            is_resizable_kernel: false,
-            is_area: false,
-        }
-    }
-
     fn new_with_area(kernel: fn(T) -> T, min_kernel_size: f32) -> ResamplingFilter<T> {
         ResamplingFilter {
             kernel,
@@ -338,15 +323,9 @@ impl ResamplingFunction {
             ResamplingFunction::EwaRobidouxSharp => {
                 ResamplingFilter::new(robidoux_sharp, 2f32, true)
             }
-            ResamplingFunction::Spline16 => {
-                ResamplingFilter::new_with_fixed_kernel(spline16, 2f32, false)
-            }
-            ResamplingFunction::Spline36 => {
-                ResamplingFilter::new_with_fixed_kernel(spline36, 4f32, false)
-            }
-            ResamplingFunction::Spline64 => {
-                ResamplingFilter::new_with_fixed_kernel(spline64, 6f32, false)
-            }
+            ResamplingFunction::Spline16 => ResamplingFilter::new(spline16, 2f32, false),
+            ResamplingFunction::Spline36 => ResamplingFilter::new(spline36, 3f32, false),
+            ResamplingFunction::Spline64 => ResamplingFilter::new(spline64, 4f32, false),
             ResamplingFunction::Kaiser => ResamplingFilter::new(kaiser, 2f32, false),
             ResamplingFunction::BartlettHann => ResamplingFilter::new(bartlett_hann, 2f32, false),
             ResamplingFunction::Box => ResamplingFilter::new(box_weight, 2f32, false),
