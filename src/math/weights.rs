@@ -223,22 +223,17 @@ where
     i32: AsPrimitive<T>,
     usize: AsPrimitive<T>,
 {
+    if in_size == 0 || out_size == 0 {
+        return Err(PicScaleError::ZeroImageDimensions);
+    }
     if function == ResamplingFunction::Bilinear {
-        if in_size == 0 || out_size == 0 {
-            return Err(PicScaleError::ZeroImageDimensions);
-        }
         // Integer downscales already use the full support and keep their existing coefficients.
         if !in_size.is_multiple_of(out_size) {
             return generate_bilinear_weights(in_size, out_size);
         }
     }
     let resampling_filter = function.get_resampling_filter();
-    let scale = in_size.as_() / out_size.as_();
-    let is_resizable_kernel = resampling_filter.is_resizable_kernel;
-    let filter_scale_cutoff = match is_resizable_kernel {
-        true => scale.max(1f32.as_()),
-        false => 1f32.as_(),
-    };
+    let scale: T = in_size.as_() / out_size.as_();
     let filter_base_size: T = (resampling_filter.min_kernel_size as f64 * 2f64).as_();
     let resampling_function = resampling_filter.kernel;
 
@@ -248,11 +243,54 @@ where
 
     if !is_area {
         let window_func = resampling_filter.window;
-        let base_size: usize = (filter_base_size * filter_scale_cutoff).round().as_();
-        let kernel_size = base_size;
-        let filter_radius = base_size.as_() / 2.as_();
+        // Positions are computed in f64, which keeps half-pixel centers exact
+        // where f32 would round them onto a whole pixel.
+        let precise_scale = in_size as f64 / out_size as f64;
+        let filter_scale_cutoff = if resampling_filter.is_resizable_kernel {
+            precise_scale.max(1.0)
+        } else {
+            1.0
+        };
+        // True support of the (possibly stretched) kernel, in source pixels. Used to
+        // size the kernel and to guess each window; `in_support` settles the boundary.
+        let radius = resampling_filter.min_kernel_size as f64 * filter_scale_cutoff;
+        // `|k - center| < radius` with both sides multiplied by `denominator`, which
+        // turns the stretched cutoff back into a product of whole numbers:
+        // `2 * min_kernel_size * in_size` when the kernel stretches for downscale and
+        // `2 * min_kernel_size * out_size` otherwise. Both are exact in f64 for every
+        // kernel whose support spans a whole number of pixels, so a tap sitting exactly
+        // on the boundary is excluded by the rule rather than by rounding.
+        let support_span = if resampling_filter.is_resizable_kernel && in_size > out_size {
+            in_size
+        } else {
+            out_size
+        };
+        let support = 2f64 * support_span as f64 * resampling_filter.min_kernel_size as f64;
         let ones_t: T = 1f32.as_();
-        let filter_scale = ones_t / filter_scale_cutoff;
+        let filter_scale: T = filter_scale_cutoff.recip().as_();
+
+        // Box and Area weigh every tap equally, so their result is defined by the
+        // window itself: they keep the pixel-coverage window.
+        let box_window = matches!(function, ResamplingFunction::Box | ResamplingFunction::Area);
+        let kernel_size: usize = if box_window {
+            (filter_base_size * scale.max(ones_t)).round().as_()
+        } else {
+            // Enough room for every tap strictly inside the support.
+            ((2.0 * radius).ceil() as usize).min(in_size).max(1)
+        };
+        let box_radius: T = kernel_size.as_() / 2.as_();
+        // Positions are exact integers in units of 1 / (2 * out_size); the largest one
+        // is 2 * in_size * out_size, which has to stay exactly representable as f64.
+        const MAX_EXACT_POSITION: i64 = 1 << 52;
+        let denominator = i64::try_from(out_size)
+            .ok()
+            .and_then(|out| out.checked_mul(2))
+            .filter(|d| {
+                i64::try_from(in_size)
+                    .is_ok_and(|n| d.checked_mul(n).is_some_and(|p| p <= MAX_EXACT_POSITION))
+            })
+            .ok_or(PicScaleError::DestinationImageIsTooLarge)?;
+        let denominator_f = denominator as f64;
         let mut weights: Vec<T> = try_vec![T::default(); kernel_size * out_size];
         let mut local_filters = try_vec![T::default(); kernel_size];
         let mut filter_position = 0usize;
@@ -274,23 +312,60 @@ where
             }
         };
         for (i, bound) in bounds.iter_mut().enumerate() {
-            let center_x = ((i.as_() + 0.5.as_()) * scale).min(in_size.as_());
+            // Source samples sit at pixel centers, so output pixel `i` maps to
+            // `(i + 0.5) * scale - 0.5` in source-index space (sample `k` is at `k`).
+            // Offsets are kept exact in units of 1 / (2 * out_size), so a tap and its
+            // mirror image get exactly negated values.
+            let center_num = (2 * i as i64 + 1) * in_size as i64 - out_size as i64;
+            let tap_num = |k: usize| k as i64 * denominator - center_num;
+            let tap_dx = |k: usize| tap_num(k) as f64 / denominator_f;
+            let in_support = |k: usize| (tap_num(k).unsigned_abs() as f64) < support;
             let mut weights_sum: W = 0f32.as_();
             let mut local_filter_iteration = 0usize;
 
-            let start: usize = (center_x - filter_radius).floor().max(0f32.as_()).as_();
-            let end: usize = (center_x + filter_radius)
-                .ceil()
-                .min(start.as_() + kernel_size.as_())
-                .min(in_size.as_())
-                .as_();
+            let (start, end) = if box_window {
+                let center_x = ((i.as_() + 0.5.as_()) * scale).min(in_size.as_());
+                let start: usize = (center_x - box_radius).floor().max(0f32.as_()).as_();
+                let end: usize = (center_x + box_radius)
+                    .ceil()
+                    .min(start.as_() + kernel_size.as_())
+                    .min(in_size.as_())
+                    .as_();
+                (start, end)
+            } else {
+                // Taps are the positions strictly within the support:
+                // `|k - center| < radius`. Both ends derive from the center, so
+                // clamping at the image edges cannot widen the window.
+                // The float guesses can be one tap off when an end lands exactly on
+                // the support boundary; the exact check settles those cases, so each
+                // loop runs at most once in practice.
+                let center = center_num as f64 / denominator_f;
+                let mut start =
+                    ((center - radius).floor() + 1.0).clamp(0.0, in_size as f64) as usize;
+                while start > 0 && in_support(start - 1) {
+                    start -= 1;
+                }
+                while start < in_size && !in_support(start) {
+                    start += 1;
+                }
+                let mut end = ((center + radius).ceil().max(0.0) as usize).clamp(start, in_size);
+                while end > start && !in_support(end - 1) {
+                    end -= 1;
+                }
+                while end < in_size && in_support(end) {
+                    end += 1;
+                }
+                (start, end.min(start + kernel_size))
+            };
 
-            let center = center_x - 0.5.as_();
             let size = end - start;
+            // Centers stay within half a pixel of a valid index and every kernel has a
+            // radius of at least one pixel, so the window always holds a tap.
+            debug_assert!(size > 0, "empty window for {in_size}->{out_size} row {i}");
             *bound = FilterBounds::new(start, size);
 
             if replay_phase {
-                let phase = (start.as_() - center, size);
+                let phase = (start as i64 * denominator - center_num, size);
                 if previous_phase == Some(phase) {
                     weights.copy_within(
                         filter_position - kernel_size..filter_position,
@@ -309,7 +384,7 @@ where
             }
 
             for (k, filter) in (start..end).zip(local_filters.iter_mut()) {
-                let dx = k.as_() - center;
+                let dx: T = tap_dx(k).as_();
                 let weight;
                 if let Some(resampling_window) = window_func {
                     let mut x = dx.abs();
@@ -351,8 +426,7 @@ where
                 {
                     // recompute weight using 2D radial distance from center
                     // dx is the 1D offset we already computed per tap; treat it as the radial r
-                    let tap_pos: T = (start + j).as_();
-                    let dx = (tap_pos - center).abs();
+                    let dx: T = tap_dx(start + j).abs().as_();
                     // r² = dx² — in 1D separable EWA pass, r = |dx|, but we weight
                     // using jinc(r) * window(r) so it behaves as a slice through
                     // the 2D circular kernel rather than an outer product of 1D kernels
@@ -397,7 +471,11 @@ where
             kernel_size,
             kernel_size,
             out_size,
-            filter_radius.as_(),
+            if box_window {
+                box_radius.as_()
+            } else {
+                radius as i32
+            },
             bounds,
         );
         filter_weights.repeated_phase = repeated_phase;
@@ -525,16 +603,190 @@ mod tests {
     }
 
     #[test]
-    fn bilinear_handles_single_sample_and_rejects_empty_axes() {
+    fn handles_single_sample_and_rejects_empty_axes() {
         let weights = bilinear(1, 5);
         for output in 0..5 {
             assert_taps(&weights, output, 0, &[1.0]);
         }
-        for (input, output) in [(0, 5), (5, 0)] {
-            assert!(matches!(
-                u8::make_weights(ResamplingFunction::Bilinear, input, output),
-                Err(PicScaleError::ZeroImageDimensions)
-            ));
+        for (input, output) in [(0, 5), (5, 0), (0, 0)] {
+            for function in GENERAL_FILTERS
+                .iter()
+                .copied()
+                .chain([ResamplingFunction::Box, ResamplingFunction::Area])
+            {
+                assert!(
+                    matches!(
+                        u8::make_weights(function, input, output),
+                        Err(PicScaleError::ZeroImageDimensions)
+                    ),
+                    "{function:?} {input}->{output} accepted an empty axis"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn a_tap_exactly_on_the_support_boundary_is_dropped() {
+        // 9 -> 7 puts output 0 at source 1/7 and stretches Lanczos3's radius to 27/7,
+        // so tap 4 lands exactly on the boundary, where the kernel is already zero.
+        let weights = u8::make_weights(ResamplingFunction::Lanczos3, 9, 7).unwrap();
+        assert_eq!(weights.bounds[0], FilterBounds::new(0, 4));
+        assert_eq!(weights.bounds[6], FilterBounds::new(5, 4));
+    }
+
+    fn bounds_of(weights: &FilterWeights<f32>) -> Vec<(usize, usize)> {
+        weights.bounds.iter().map(|b| (b.start, b.size)).collect()
+    }
+
+    // Box and Area keep the legacy pixel-coverage window rather than the strict
+    // support every other kernel now uses. `box_weight` is 1 for every tap, so the
+    // window *is* the result: narrowing it would change the average instead of
+    // dropping a zero weight. These are the windows master produces.
+    #[test]
+    fn box_and_area_keep_the_legacy_coverage_window() {
+        let downscales: [(usize, usize, usize, &[(usize, usize)]); 5] = [
+            (4, 3, 5, &[(0, 4), (0, 4), (0, 4)]),
+            (7, 3, 9, &[(0, 6), (0, 7), (1, 6)]),
+            (7, 5, 6, &[(0, 4), (0, 6), (0, 6), (1, 6), (3, 4)]),
+            (5, 2, 10, &[(0, 5), (0, 5)]),
+            (9, 4, 9, &[(0, 6), (0, 8), (1, 8), (3, 6)]),
+        ];
+        // Downscale takes the same window for both, Area only diverging below 1:1.
+        for function in [ResamplingFunction::Box, ResamplingFunction::Area] {
+            for (in_size, out_size, kernel_size, expected) in downscales {
+                let weights = u8::make_weights(function, in_size, out_size).unwrap();
+                let case = format!("{function:?} {in_size}->{out_size}");
+                assert_eq!(weights.kernel_size, kernel_size, "{case} kernel size");
+                assert_eq!(bounds_of(&weights), expected, "{case} window");
+                assert_uniform_taps(&weights, &case);
+            }
+        }
+
+        // Box has no area variant, so it upscales through the same window.
+        let weights = u8::make_weights(ResamplingFunction::Box, 3, 4).unwrap();
+        assert_eq!(weights.kernel_size, 4);
+        assert_eq!(bounds_of(&weights), [(0, 3), (0, 3), (0, 3), (0, 3)]);
+        assert_uniform_taps(&weights, "Box 3->4");
+
+        // Area below 1:1 is the separate area kernel, which this window never sees.
+        let weights = u8::make_weights(ResamplingFunction::Area, 3, 4).unwrap();
+        assert_eq!(weights.kernel_size, 2);
+        assert_taps(&weights, 0, 0, &[1.0, 0.0]);
+        assert_taps(&weights, 1, 0, &[1.0 / 3.0, 2.0 / 3.0]);
+        assert_taps(&weights, 2, 1, &[2.0 / 3.0, 1.0 / 3.0]);
+        assert_taps(&weights, 3, 2, &[1.0]);
+    }
+
+    // Every tap in the window carries the same share, and the row still sums to one:
+    // with equal taps that pins each weight to `1 / size`.
+    fn assert_uniform_taps(weights: &FilterWeights<f32>, case: &str) {
+        for (row, bound) in weights.bounds.iter().enumerate() {
+            let offset = row * weights.aligned_size;
+            let taps = &weights.weights[offset..offset + bound.size];
+            let first = taps[0];
+            for (j, &tap) in taps.iter().enumerate() {
+                assert_eq!(tap, first, "{case} row {row} tap {j} is not uniform");
+            }
+            let sum: f32 = taps.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-6, "{case} row {row} sums to {sum}");
+        }
+    }
+
+    // Filters going through the general (non-Box, non-Area) window, including
+    // windowed and EWA ones and Bilinear at integer downscales.
+    static GENERAL_FILTERS: [ResamplingFunction; 10] = [
+        ResamplingFunction::Bilinear,
+        ResamplingFunction::Cubic,
+        ResamplingFunction::CatmullRom,
+        ResamplingFunction::Lanczos3,
+        ResamplingFunction::Gaussian,
+        ResamplingFunction::Spline36,
+        ResamplingFunction::Lanczos3Jinc,
+        ResamplingFunction::EwaLanczos3,
+        ResamplingFunction::Ginseng,
+        ResamplingFunction::HaasnSoft,
+    ];
+
+    fn dense_row(weights: &FilterWeights<f32>, row: usize, in_size: usize) -> Vec<f32> {
+        let mut dense = vec![0f32; in_size];
+        let bound = weights.bounds[row];
+        let offset = row * weights.aligned_size;
+        dense[bound.start..bound.start + bound.size]
+            .copy_from_slice(&weights.weights[offset..offset + bound.size]);
+        dense
+    }
+
+    #[test]
+    fn general_window_is_mirror_symmetric() {
+        for function in GENERAL_FILTERS {
+            for in_size in 1..40 {
+                for out_size in 1..40 {
+                    let weights = u8::make_weights(function, in_size, out_size).unwrap();
+                    for row in 0..out_size {
+                        let forward = dense_row(&weights, row, in_size);
+                        let mut mirrored = dense_row(&weights, out_size - 1 - row, in_size);
+                        mirrored.reverse();
+                        for (k, (a, b)) in forward.iter().zip(&mirrored).enumerate() {
+                            assert!(
+                                (a - b).abs() < 1e-5,
+                                "{function:?} {in_size}->{out_size} row {row} tap {k}: {a} != {b}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn general_window_covers_the_whole_support() {
+        for function in GENERAL_FILTERS {
+            let filter = function.get_resampling_filter::<f32>();
+            for in_size in 1..40 {
+                for out_size in 1..40 {
+                    let weights = u8::make_weights(function, in_size, out_size).unwrap();
+                    if function == ResamplingFunction::Bilinear && !in_size.is_multiple_of(out_size)
+                    {
+                        continue; // exact Bilinear path, tested above
+                    }
+                    // Whole integers, so the support test below never has to round.
+                    assert_eq!(
+                        filter.min_kernel_size,
+                        filter.min_kernel_size.trunc(),
+                        "{function:?} has a fractional min_kernel_size"
+                    );
+                    let min_kernel_size = filter.min_kernel_size as i64;
+                    // `radius * 2 * out_size`, the stretched cutoff cleared of division.
+                    let span = if filter.is_resizable_kernel && in_size > out_size {
+                        in_size
+                    } else {
+                        out_size
+                    } as i64;
+                    let support = 2 * span * min_kernel_size;
+                    for (row, bound) in weights.bounds.iter().enumerate() {
+                        for k in 0..in_size {
+                            // Exact `k - ((row + 0.5) * scale - 0.5)`, in units of
+                            // 1 / (2 * out_size).
+                            let numerator = (2 * k as i64 + 1) * out_size as i64
+                                - (2 * row as i64 + 1) * in_size as i64;
+                            let inside = numerator.abs() < support;
+                            let taken = (bound.start..bound.start + bound.size).contains(&k);
+                            assert_eq!(
+                                inside, taken,
+                                "{function:?} {in_size}->{out_size} row {row} tap {k}: {bound:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn catmull_rom_2x_upscale_window_is_centered() {
+        // Output 9 of 8->16 sits at source 4.25: taps 3..=6, not 2..=5.
+        let weights = u8::make_weights(ResamplingFunction::CatmullRom, 8, 16).unwrap();
+        assert_eq!(weights.bounds[9], FilterBounds::new(3, 4));
+        assert_eq!(weights.bounds[6], FilterBounds::new(1, 4));
     }
 }
