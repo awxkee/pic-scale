@@ -50,7 +50,7 @@ impl WeightsGenerator<f32> for u8 {
         in_size: usize,
         out_size: usize,
     ) -> Result<FilterWeights<f32>, PicScaleError> {
-        generate_weights::<f32, f64>(function, in_size, out_size)
+        generate_weights::<f32, f64>(function, in_size, out_size, true)
     }
 }
 
@@ -60,7 +60,7 @@ impl WeightsGenerator<f32> for u16 {
         in_size: usize,
         out_size: usize,
     ) -> Result<FilterWeights<f32>, PicScaleError> {
-        generate_weights::<f32, f64>(function, in_size, out_size)
+        generate_weights::<f32, f64>(function, in_size, out_size, true)
     }
 }
 
@@ -70,7 +70,7 @@ impl WeightsGenerator<f32> for i16 {
         in_size: usize,
         out_size: usize,
     ) -> Result<FilterWeights<f32>, PicScaleError> {
-        generate_weights::<f32, f64>(function, in_size, out_size)
+        generate_weights::<f32, f64>(function, in_size, out_size, true)
     }
 }
 
@@ -80,7 +80,7 @@ impl WeightsGenerator<f32> for f32 {
         in_size: usize,
         out_size: usize,
     ) -> Result<FilterWeights<f32>, PicScaleError> {
-        generate_weights::<f32, f64>(function, in_size, out_size)
+        generate_weights::<f32, f64>(function, in_size, out_size, true)
     }
 }
 
@@ -90,7 +90,7 @@ impl WeightsGenerator<f64> for f32 {
         in_size: usize,
         out_size: usize,
     ) -> Result<FilterWeights<f64>, PicScaleError> {
-        generate_weights::<f64, DoubleDouble>(function, in_size, out_size)
+        generate_weights::<f64, DoubleDouble>(function, in_size, out_size, true)
     }
 }
 
@@ -105,7 +105,7 @@ impl WeightsGenerator<f32> for f16 {
         in_size: usize,
         out_size: usize,
     ) -> Result<FilterWeights<f32>, PicScaleError> {
-        generate_weights::<f32, f64>(function, in_size, out_size)
+        generate_weights::<f32, f64>(function, in_size, out_size, true)
     }
 }
 
@@ -195,6 +195,7 @@ fn generate_weights<
     function: ResamplingFunction,
     in_size: usize,
     out_size: usize,
+    trim_zero_taps: bool,
 ) -> Result<FilterWeights<T>, PicScaleError>
 where
     T: Copy
@@ -466,6 +467,13 @@ where
             filter_position += kernel_size;
         }
 
+        // Box and Area weigh every tap equally, so they never have a zero tap to drop.
+        let kernel_size = if trim_zero_taps && !box_window {
+            trim_zero_edge_taps(&mut weights, &mut bounds, kernel_size)
+        } else {
+            kernel_size
+        };
+
         let mut filter_weights = FilterWeights::<T>::new(
             weights,
             kernel_size,
@@ -551,6 +559,46 @@ where
             bounds,
         ))
     }
+}
+
+/// Removes taps that are exactly zero at either end of every window and repacks the
+/// rows to the widest remaining window, returning the new kernel size.
+///
+/// Many kernels have a smaller true support than the radius used to size their
+/// window (Hermite, Hanning, Welch, Kaiser and Bohman vanish past a radius of 1,
+/// Quadric past 1.5, ...), so their outer taps are always zero. A zero tap adds
+/// nothing to the sum, but the convolution still has to load the pixel and multiply.
+fn trim_zero_edge_taps<T: Copy + Default + PartialEq>(
+    weights: &mut Vec<T>,
+    bounds: &mut [FilterBounds],
+    kernel_size: usize,
+) -> usize {
+    let zero = T::default();
+    let mut trimmed_size = 1usize;
+    for (bound, row) in bounds.iter_mut().zip(weights.chunks_exact_mut(kernel_size)) {
+        let taps = &row[..bound.size];
+        // A window whose weights all vanished keeps its taps as they are.
+        if let (Some(first), Some(last)) = (
+            taps.iter().position(|&w| w != zero),
+            taps.iter().rposition(|&w| w != zero),
+        ) {
+            let size = last + 1 - first;
+            if size < bound.size {
+                row.copy_within(first..=last, 0);
+                row[size..].fill(zero);
+                *bound = FilterBounds::new(bound.start + first, size);
+            }
+        }
+        trimmed_size = trimmed_size.max(bound.size);
+    }
+    if trimmed_size < kernel_size {
+        for i in 1..bounds.len() {
+            let src = i * kernel_size;
+            weights.copy_within(src..src + trimmed_size, i * trimmed_size);
+        }
+        weights.truncate(bounds.len() * trimmed_size);
+    }
+    trimmed_size
 }
 
 #[cfg(test)]
@@ -744,7 +792,9 @@ mod tests {
             let filter = function.get_resampling_filter::<f32>();
             for in_size in 1..40 {
                 for out_size in 1..40 {
-                    let weights = u8::make_weights(function, in_size, out_size).unwrap();
+                    // The window before zero taps are trimmed off its ends.
+                    let weights =
+                        generate_weights::<f32, f64>(function, in_size, out_size, false).unwrap();
                     if function == ResamplingFunction::Bilinear && !in_size.is_multiple_of(out_size)
                     {
                         continue; // exact Bilinear path, tested above
@@ -780,6 +830,129 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn trimming_drops_only_zero_edge_taps() {
+        use ResamplingFunction::*;
+        let functions = [
+            Bilinear,
+            Cubic,
+            MitchellNetravalli,
+            CatmullRom,
+            Hermite,
+            BSpline,
+            Hann,
+            Bicubic,
+            Hamming,
+            Hanning,
+            EwaHanning,
+            Blackman,
+            Welch,
+            Quadric,
+            EwaQuadric,
+            Gaussian,
+            Sphinx,
+            Bartlett,
+            Robidoux,
+            Spline16,
+            Spline36,
+            Spline64,
+            Kaiser,
+            BartlettHann,
+            Bohman,
+            Lanczos2,
+            Lanczos3,
+            Lanczos6,
+            Lanczos3Jinc,
+            EwaLanczos3,
+            Ginseng,
+            HaasnSoft,
+            Lagrange2,
+            Lagrange3,
+            EwaCatmullRom,
+            Box,
+            Area,
+        ];
+        for function in functions {
+            for in_size in (1..40).chain([128, 255]) {
+                for out_size in (1..40).chain([32, 100]) {
+                    let case = format!("{function:?} {in_size}->{out_size}");
+                    let full =
+                        generate_weights::<f32, f64>(function, in_size, out_size, false).unwrap();
+                    let trimmed = u8::make_weights(function, in_size, out_size).unwrap();
+                    assert_eq!(trimmed.aligned_size, trimmed.kernel_size, "{case}");
+                    assert_eq!(
+                        trimmed.weights.len(),
+                        out_size * trimmed.kernel_size,
+                        "{case}"
+                    );
+                    // Box, Area and the exact Bilinear path keep their kernel as it is.
+                    let untouched = matches!(function, Box | Area)
+                        || (function == Bilinear && !in_size.is_multiple_of(out_size));
+                    let expected_kernel_size = if untouched {
+                        full.kernel_size
+                    } else {
+                        trimmed.bounds.iter().map(|b| b.size).max().unwrap()
+                    };
+                    assert_eq!(
+                        trimmed.kernel_size, expected_kernel_size,
+                        "{case} kernel size"
+                    );
+                    for row in 0..out_size {
+                        // Every source pixel keeps exactly the coefficient it had.
+                        assert_eq!(
+                            dense_row(&trimmed, row, in_size),
+                            dense_row(&full, row, in_size),
+                            "{case} row {row}"
+                        );
+                        let bound = trimmed.bounds[row];
+                        let offset = row * trimmed.aligned_size;
+                        let taps = &trimmed.weights[offset..offset + bound.size];
+                        if taps.iter().any(|&w| w != 0.) && !matches!(function, Box | Area) {
+                            assert_ne!(taps[0], 0., "{case} row {row} starts with a zero tap");
+                            assert_ne!(taps[taps.len() - 1], 0., "{case} row {row} ends with one");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hermite_drops_its_zero_outer_lobes() {
+        // Hermite vanishes past a radius of 1 but is windowed with a radius of 2.
+        let full =
+            generate_weights::<f32, f64>(ResamplingFunction::Hermite, 128, 32, false).unwrap();
+        let trimmed = u8::make_weights(ResamplingFunction::Hermite, 128, 32).unwrap();
+        assert_eq!(full.bounds[16], FilterBounds::new(58, 16));
+        assert_eq!(trimmed.bounds[16], FilterBounds::new(62, 8));
+        assert_eq!(trimmed.kernel_size, 8);
+    }
+
+    #[test]
+    fn trim_keeps_a_window_without_weight_and_repacks_rows() {
+        let mut weights = vec![
+            0., 0.25, 0.75, 0., //
+            0., 0., 0., 0., //
+            1., 0., 0., 0., //
+        ];
+        let mut bounds = vec![
+            FilterBounds::new(4, 4),
+            FilterBounds::new(0, 2),
+            FilterBounds::new(9, 3),
+        ];
+        let kernel_size = trim_zero_edge_taps(&mut weights, &mut bounds, 4);
+        assert_eq!(kernel_size, 2);
+        assert_eq!(
+            bounds,
+            [
+                FilterBounds::new(5, 2),
+                FilterBounds::new(0, 2),
+                FilterBounds::new(9, 1)
+            ]
+        );
+        assert_eq!(weights, [0.25, 0.75, 0., 0., 1., 0.]);
     }
 
     #[test]
