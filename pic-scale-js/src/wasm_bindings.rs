@@ -151,17 +151,7 @@ impl Image {
                 a: c.get(3).copied().unwrap_or(0),
             })
             .unwrap_or_default();
-        let meta_opts = crate::metadata::MetadataOptions {
-            icc: true,
-            exif: true,
-            xmp: false,
-            auto_orient: auto_orient.unwrap_or(true),
-        };
-
-        // 1. Apply EXIF orientation + resize to (width, height) via the
-        //    mode-unaware path — resize_with_metadata always does Fill.
-        // 2. Then apply the crop/pad mode on the oriented+scaled result
-        //    so the final output matches exactly (width, height).
+        let auto_orient = auto_orient.unwrap_or(true);
 
         let workers: usize = workers
             .map(|w| {
@@ -177,30 +167,13 @@ impl Image {
             })
             .unwrap_or(1);
 
-        let (oriented_and_scaled, _) = self
+        // Bake EXIF orientation into the pixels (resetting the tag), then do
+        // a single crop/scale/pad pass for the requested mode.
+        let resized = self
             .core
-            .resize_with_metadata(width, height, filter, premultiply, workers, &meta_opts)
+            .auto_oriented(auto_orient)
+            .resize_mode(width, height, filter, mode, premultiply, workers, bg)
             .map_err(map_err)?;
-
-        let mut resized = if mode != crate::core::ResizeMode::Fill {
-            // resize_mode on the already-sized image just handles crop/pad;
-            // the pixel scaling was already done above.
-            let meta_clone = oriented_and_scaled.metadata.clone();
-            let mut r = oriented_and_scaled
-                .resize_mode(width, height, filter, mode, premultiply, workers, bg)
-                .map_err(map_err)?;
-            r.metadata = meta_clone;
-            r
-        } else {
-            oriented_and_scaled
-        };
-
-        // Reset orientation tag — baked into pixels now
-        if meta_opts.auto_orient
-            && let Some(ref mut m) = resized.metadata
-        {
-            m.orientation = crate::metadata::Orientation::Normal;
-        }
         Ok(Image { core: resized })
     }
 
@@ -222,13 +195,12 @@ impl Image {
     ) -> std::result::Result<Vec<u8>, JsValue> {
         let opts = EncodeOptions {
             format: format.unwrap_or_else(|| "png".into()),
-            quality: quality.unwrap_or(85),
+            quality: quality.unwrap_or(85).clamp(1, 100),
         };
         let meta_opts = crate::metadata::MetadataOptions {
             icc: with_icc.unwrap_or(true),
             exif: with_exif.unwrap_or(true),
             xmp: with_xmp.unwrap_or(false),
-            auto_orient: false, // already applied at resize time
         };
         self.core
             .encode_with_metadata(&opts, self.core.metadata.as_ref(), &meta_opts)

@@ -290,9 +290,10 @@ pub(crate) fn apply_orientation(
     let (width, height) = img.dimensions();
     let (w, h) = (width as usize, height as usize);
     let (out_w, out_h) = match orientation {
-        Orientation::Transpose => (h, w),
-        Orientation::Rotate90 => (h, w),
-        Orientation::Rotate270 => (h, w),
+        Orientation::Transpose
+        | Orientation::Transverse
+        | Orientation::Rotate90
+        | Orientation::Rotate270 => (h, w),
         _ => (w, h),
     };
 

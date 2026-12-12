@@ -91,7 +91,7 @@ impl HorizontalFilterPass<u8, f32, 3> for ImageStore<'_, u8, 3> {
                         });
                     }
                     // The Q0.15 rounding of this kernel adds up with the tap count:
-                    // flat colours stay exact up to ~33x, the first one drifts at 36x.
+                    // flat colors stay exact up to ~33x, the first one drifts at 36x.
                     #[cfg(feature = "rdm")]
                     if _scale_factor < 24. && std::arch::is_aarch64_feature_detected!("rdm") {
                         use crate::neon::{
@@ -109,7 +109,7 @@ impl HorizontalFilterPass<u8, f32, 3> for ImageStore<'_, u8, 3> {
                         }
                     }
                     #[cfg(feature = "nightly_i8mm")]
-                    if _scale_factor < 5.5
+                    if _scale_factor < 10.
                         && std::arch::is_aarch64_feature_detected!("i8mm")
                         && !filter_weights.has_single_tap()
                     {
@@ -219,6 +219,7 @@ pub(crate) fn vertical_strategy_u8<const N: usize>(
         crate::WorkloadStrategy::PreferQuality => {}
         crate::WorkloadStrategy::PreferSpeed => {
             if _scale_factor < 10.
+                && filter_weights.kernel_size >= 12
                 && std::arch::is_aarch64_feature_detected!("sve2")
                 && std::arch::is_aarch64_feature_detected!("i8mm")
                 && !filter_weights.has_single_tap()
@@ -253,7 +254,9 @@ pub(crate) fn vertical_strategy_u8<const N: usize>(
                     _dispatcher = convolve_vertical_neon_i32_precision;
                 }
                 #[cfg(feature = "nightly_i8mm")]
+                // On a Neoverse V2 the dot product only beats the 16-bit kernel from 12 taps up.
                 if _scale_factor < 10.
+                    && filter_weights.kernel_size >= 12
                     && std::arch::is_aarch64_feature_detected!("i8mm")
                     && !filter_weights.has_single_tap()
                 {
