@@ -140,6 +140,8 @@ pub(crate) struct BothAxesConvolvePlan<T: Send + Sync, const N: usize> {
     pub(crate) vertical_filter: Arc<dyn ColumnFilter<T, N> + Send + Sync>,
     pub(crate) trampoline_filter: Arc<dyn TrampolineFilter<T, N> + Send + Sync>,
     pub(crate) streaming: bool,
+    /// Must match the order the trampoline filter was built with.
+    pub(crate) horizontal_first: bool,
 }
 
 impl<T: Copy + Send + Sync + Clone + Debug + Default, const N: usize> ResamplingPlan<T, N>
@@ -169,6 +171,14 @@ where
         }
         if self.streaming {
             self.trampoline_filter.filter(store, into, scratch);
+        } else if self.horizontal_first {
+            let mut new_image_horizontal =
+                ImageStoreMut::<T, N>::from_slice(scratch, self.target_size.width, store.height)?;
+            new_image_horizontal.bit_depth = into.bit_depth;
+            self.horizontal_filter
+                .filter(store, &mut new_image_horizontal);
+            let new_immutable_store = new_image_horizontal.to_immutable();
+            self.vertical_filter.filter(&new_immutable_store, into);
         } else {
             let mut new_image_vertical =
                 ImageStoreMut::<T, N>::from_slice(scratch, store.width, self.target_size.height)?;
@@ -187,6 +197,8 @@ where
     fn scratch_size(&self) -> usize {
         if self.streaming {
             self.trampoline_filter.scratch_size()
+        } else if self.horizontal_first {
+            self.target_size.width * self.source_size.height * N
         } else {
             self.source_size.width * self.target_size.height * N
         }

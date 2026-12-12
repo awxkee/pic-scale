@@ -29,6 +29,7 @@
 mod alpha_plan;
 mod alpha_planner;
 mod ar30_plan;
+mod column_tiling;
 mod default_planner;
 mod horizontal_filtering;
 mod multi_step_plan;
@@ -45,6 +46,7 @@ pub(crate) use alpha_plan::make_alpha_plan;
 pub(crate) use alpha_planner::AlphaPlanner;
 #[allow(unused_imports)]
 pub(crate) use ar30_plan::{Ar30Destructuring, Ar30DestructuringImpl, Ar30Plan};
+pub(crate) use column_tiling::{ColumnTiling, float_window_exceeds_cache};
 pub(crate) use default_planner::DefaultPlanner;
 pub(crate) use horizontal_filtering::HorizontalFiltering;
 pub(crate) use multi_step_plan::MultiStepResamplePlan;
@@ -54,5 +56,5 @@ pub(crate) use non_alpha_plan::{
 };
 pub(crate) use noop_plan::NoopPlan;
 pub use planner::{Resampling, ResamplingPlan};
-pub(crate) use trampoline_filtering::TrampolineFiltering;
+pub(crate) use trampoline_filtering::{TrampolineFiltering, prefers_horizontal_first};
 pub(crate) use vertical_filtering::VerticalFiltering;

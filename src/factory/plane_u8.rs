@@ -62,8 +62,10 @@ impl HorizontalFilterPass<u8, f32, 1> for ImageStore<'_, u8, 1> {
                 crate::WorkloadStrategy::PreferSpeed => {
                     _dispatcher_4_rows = Some(convolve_horizontal_plane_neon_rows_4_u8);
                     _dispatcher_1_row = convolve_horizontal_plane_neon_row;
+                    // The Q0.15 rounding of this kernel adds up with the tap count:
+                    // flat colours stay exact up to ~33x, the first one drifts at 36x.
                     #[cfg(feature = "rdm")]
-                    if _scale_factor < 8.
+                    if _scale_factor < 24.
                         && std::arch::is_aarch64_feature_detected!("rdm")
                         && _options.workload_strategy == crate::WorkloadStrategy::PreferSpeed
                     {
@@ -82,6 +84,16 @@ impl HorizontalFilterPass<u8, f32, 1> for ImageStore<'_, u8, 1> {
             if std::arch::is_x86_feature_detected!("sse4.1") {
                 _dispatcher_4_rows = Some(convolve_horizontal_plane_sse_rows_4_u8);
                 _dispatcher_1_row = convolve_horizontal_plane_sse_row;
+            }
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "avx"))]
+        {
+            if std::arch::is_x86_feature_detected!("avx2") {
+                use crate::avx2::{
+                    convolve_horizontal_plane_avx_row, convolve_horizontal_plane_avx_rows_4_u8,
+                };
+                _dispatcher_4_rows = Some(convolve_horizontal_plane_avx_rows_4_u8);
+                _dispatcher_1_row = convolve_horizontal_plane_avx_row;
             }
         }
         use crate::support::PRECISION;

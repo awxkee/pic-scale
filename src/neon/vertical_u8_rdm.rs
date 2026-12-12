@@ -505,7 +505,7 @@ fn expand_paired_input(row: uint8x16_t) -> (int16x8_t, int16x8_t) {
 /// # Safety
 /// RDM must be available. `STEP` must not exceed `TAPS`, and each weight slice
 /// must contain at least `TAPS` entries. The output rows must have the same
-/// length, divisible by 16. Starting at a valid `start * src_stride` offset,
+/// length of at least 16. Starting at a valid `start * src_stride` offset,
 /// `src` must contain that many bytes in each of the `TAPS + STEP` rows.
 #[target_feature(enable = "rdm")]
 fn convolve_row_pair<const TAPS: usize, const STEP: usize>(
@@ -522,7 +522,11 @@ fn convolve_row_pair<const TAPS: usize, const STEP: usize>(
     let second_weights: [_; TAPS] = std::array::from_fn(|i| vdupq_n_s16(second_weights[i]));
     let rounding = vdupq_n_s16(1 << 5);
 
-    for x in (0..first.len()).step_by(16) {
+    let len = first.len();
+    debug_assert!(len >= 16);
+    for block in (0..len).step_by(16) {
+        // A last partial block steps back to end on the final sample.
+        let x = block.min(len - 16);
         let mut first_low = rounding;
         let mut first_high = rounding;
         let mut second_low = rounding;
@@ -619,7 +623,7 @@ impl<const N: usize> ColumnFilter<u8, N> for PairedRdmVertical<N> {
             let a = filter.bounds[y];
             let b = filter.bounds[y + 1];
             let displacement = b.start.checked_sub(a.start);
-            let kernel: Option<RdmRowPair> = if a.size == b.size && row_len.is_multiple_of(16) {
+            let kernel: Option<RdmRowPair> = if a.size == b.size && row_len >= 16 {
                 match (a.size, displacement) {
                     (2, Some(0)) => Some(convolve_row_pair::<2, 0>),
                     (2, Some(1)) => Some(convolve_row_pair::<2, 1>),
@@ -639,7 +643,7 @@ impl<const N: usize> ColumnFilter<u8, N> for PairedRdmVertical<N> {
             if let Some(kernel) = kernel {
                 // SAFETY: The factory checks RDM. The selected tap count and
                 // displacement fit the weights and the validated source or band.
-                // Both output rows are `row_len` bytes, a multiple of 16.
+                // Both output rows are `row_len` bytes, at least 16.
                 unsafe {
                     kernel(
                         source.pixels,

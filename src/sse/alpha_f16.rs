@@ -104,13 +104,13 @@ fn sse_premultiply_alpha_rgba_row_f16_impl<const F16C: bool>(dst: &mut [f16], sr
     }
 }
 
-pub(crate) fn sse_unpremultiply_alpha_rgba_f16(in_place: &mut [f16]) {
-    unsafe {
-        if is_x86_feature_detected!("f16c") {
-            sse_unpremultiply_alpha_rgba_f16c(in_place);
-        } else {
-            sse_unpremultiply_alpha_rgba_f16_regular(in_place);
-        }
+/// The row kernel for this CPU, to be picked once per image. SSE4.1 must be
+/// available.
+pub(crate) fn sse_unpremultiply_alpha_rgba_f16() -> fn(&mut [f16]) {
+    if is_x86_feature_detected!("f16c") {
+        |in_place| unsafe { sse_unpremultiply_alpha_rgba_f16c(in_place) }
+    } else {
+        |in_place| unsafe { sse_unpremultiply_alpha_rgba_f16_regular(in_place) }
     }
 }
 

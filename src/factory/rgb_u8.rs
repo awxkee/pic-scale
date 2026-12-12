@@ -90,8 +90,10 @@ impl HorizontalFilterPass<u8, f32, 3> for ImageStore<'_, u8, 3> {
                             _threading_policy: threading_policy,
                         });
                     }
+                    // The Q0.15 rounding of this kernel adds up with the tap count:
+                    // flat colours stay exact up to ~33x, the first one drifts at 36x.
                     #[cfg(feature = "rdm")]
-                    if _scale_factor < 8.0 && std::arch::is_aarch64_feature_detected!("rdm") {
+                    if _scale_factor < 24. && std::arch::is_aarch64_feature_detected!("rdm") {
                         use crate::neon::{
                             convolve_horizontal_rgb_neon_rdm_row_one,
                             convolve_horizontal_rgb_neon_rdm_rows_4,
@@ -150,6 +152,24 @@ impl HorizontalFilterPass<u8, f32, 3> for ImageStore<'_, u8, 3> {
                     convolve_horizontal_rgb_avx_row_one::<true>
                 } else {
                     convolve_horizontal_rgb_avx_row_one::<false>
+                };
+            }
+            #[cfg(feature = "avx512")]
+            if std::arch::is_x86_feature_detected!("avxvnni") {
+                use crate::avx2::{
+                    convolve_horizontal_rgb_avx_row_one_dot, convolve_horizontal_rgb_avx_rows_4_dot,
+                };
+                _dispatcher_4_rows = if filter_weights.kernel_size == 4 {
+                    Some(convolve_horizontal_rgb_avx_rows_4_dot::<true, false>)
+                } else if filter_weights.kernel_size == 12 {
+                    Some(convolve_horizontal_rgb_avx_rows_4_dot::<false, true>)
+                } else {
+                    Some(convolve_horizontal_rgb_avx_rows_4_dot::<false, false>)
+                };
+                _dispatcher_1_row = if filter_weights.kernel_size == 12 {
+                    convolve_horizontal_rgb_avx_row_one_dot::<true>
+                } else {
+                    convolve_horizontal_rgb_avx_row_one_dot::<false>
                 };
             }
         }
@@ -221,8 +241,10 @@ pub(crate) fn vertical_strategy_u8<const N: usize>(
                 _dispatcher = convolve_vertical_neon_i32_precision;
             }
             crate::WorkloadStrategy::PreferSpeed => {
+                // The Q0.15 rounding of this kernel adds up with the tap count:
+                // flat colours stay exact up to ~33x, the first one drifts at 36x.
                 #[cfg(feature = "rdm")]
-                if _scale_factor < 8. && std::arch::is_aarch64_feature_detected!("rdm") {
+                if _scale_factor < 24. && std::arch::is_aarch64_feature_detected!("rdm") {
                     use crate::neon::convolve_vertical_neon_i16_precision;
                     _dispatcher = convolve_vertical_neon_i16_precision;
                     use_rdm = true;
@@ -262,6 +284,19 @@ pub(crate) fn vertical_strategy_u8<const N: usize>(
         if std::arch::is_x86_feature_detected!("avx2") {
             _dispatcher = convolve_vertical_avx_row;
         }
+        #[cfg(feature = "avx512")]
+        {
+            use crate::avx512::{convolve_vertical_avx512_row, convolve_vertical_avx512_row_vnni};
+            if std::arch::is_x86_feature_detected!("avx512bw") {
+                _dispatcher = if std::arch::is_x86_feature_detected!("avx512vnni") {
+                    convolve_vertical_avx512_row_vnni
+                } else {
+                    convolve_vertical_avx512_row
+                };
+            } else if std::arch::is_x86_feature_detected!("avxvnni") {
+                _dispatcher = crate::avx2::convolve_vertical_avx_row_vnni;
+            }
+        }
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
@@ -278,10 +313,6 @@ pub(crate) fn vertical_strategy_u8<const N: usize>(
     if use_rdm
         && (N == 3 || N == 4)
         && (filter.filter_weights.kernel_size <= 12 || filter.filter_weights.kernel_size == 24)
-        && _options
-            .src_size
-            .width
-            .is_multiple_of(if N == 3 { 16 } else { 4 })
         && _options.src_size.width != _options.dst_size.width
         && _options.dst_size.height >= 4
     {

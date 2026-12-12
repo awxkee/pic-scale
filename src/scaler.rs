@@ -35,7 +35,7 @@ use crate::math::WeightsGenerator;
 use crate::plan::{
     AlphaPlanner, Ar30Destructuring, Ar30DestructuringImpl, Ar30Plan, BothAxesConvolvePlan,
     DefaultPlanner, HorizontalConvolvePlan, NoopPlan, ResampleNearestPlan, Resampling,
-    TrampolineFiltering, VerticalConvolvePlan,
+    TrampolineFiltering, VerticalConvolvePlan, prefers_horizontal_first,
 };
 use crate::threading_policy::ThreadingPolicy;
 use crate::validation::PicScaleError;
@@ -171,9 +171,13 @@ impl Scaler {
             dst_size: destination_size,
         };
 
+        let mut vertical_taps = 0;
+        let mut horizontal_taps = 0;
+
         let vertical_plan = if should_do_vertical {
             let vertical_filters =
                 T::make_weights(self.function, source_size.height, destination_size.height)?;
+            vertical_taps = vertical_filters.kernel_size;
             Some(ImageStore::<T, N>::vertical_plan(
                 vertical_filters,
                 self.threading_policy,
@@ -186,6 +190,7 @@ impl Scaler {
         let horizontal_plan = if should_do_horizontal {
             let horizontal_filters =
                 T::make_weights(self.function, source_size.width, destination_size.width)?;
+            horizontal_taps = horizontal_filters.kernel_size;
             Some(ImageStore::<T, N>::horizontal_plan(
                 horizontal_filters,
                 self.threading_policy,
@@ -199,11 +204,19 @@ impl Scaler {
             (true, true) => {
                 let v = vertical_plan.expect("Should have a vertical filter");
                 let h = horizontal_plan.expect("Should have a horizontal filter");
+                let horizontal_first = prefers_horizontal_first::<T, N>(
+                    source_size,
+                    destination_size,
+                    horizontal_taps,
+                    vertical_taps,
+                );
                 let trampoline = Arc::new(TrampolineFiltering {
                     horizontal_filter: h.clone(),
                     vertical_filter: v.clone(),
                     source_size,
                     target_size: destination_size,
+                    horizontal_first,
+                    vertical_tiling: Default::default(),
                 });
                 Ok(Arc::new(BothAxesConvolvePlan {
                     source_size,
@@ -211,7 +224,13 @@ impl Scaler {
                     horizontal_filter: h,
                     vertical_filter: v,
                     trampoline_filter: trampoline,
-                    streaming: self.threading_policy.is_single_worker(destination_size),
+                    streaming: self
+                        .threading_policy
+                        .is_single_worker(ThreadingPolicy::work_size(
+                            source_size,
+                            destination_size,
+                        )),
+                    horizontal_first,
                 }))
             }
             (true, false) => Ok(Arc::new(VerticalConvolvePlan {
@@ -950,6 +969,8 @@ impl Scaler {
                             vertical_filter: v.clone(),
                             source_size,
                             target_size: destination_size,
+                            horizontal_first: false,
+                            vertical_tiling: Default::default(),
                         });
                         Arc::new(BothAxesConvolvePlan {
                             source_size,
@@ -957,7 +978,10 @@ impl Scaler {
                             horizontal_filter: h,
                             vertical_filter: v,
                             trampoline_filter: trampoline,
-                            streaming: self.threading_policy.is_single_worker(destination_size),
+                            streaming: self.threading_policy.is_single_worker(
+                                ThreadingPolicy::work_size(source_size, destination_size),
+                            ),
+                            horizontal_first: false,
                         })
                     }
                     (true, false) => Arc::new(VerticalConvolvePlan {

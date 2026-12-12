@@ -55,8 +55,10 @@ impl HorizontalFilterPass<u8, f32, 2> for ImageStore<'_, u8, 2> {
             };
             _dispatcher_4_rows = Some(convolve_horizontal_cbcr_neon_rows_4_u8);
             _dispatcher_1_row = convolve_horizontal_cbcr_neon_row;
+            // The Q0.15 rounding of this kernel adds up with the tap count:
+            // flat colours stay exact up to ~33x, the first one drifts at 36x.
             #[cfg(feature = "rdm")]
-            if _scale_factor < 8.
+            if _scale_factor < 24.
                 && std::arch::is_aarch64_feature_detected!("rdm")
                 && _options.workload_strategy == crate::WorkloadStrategy::PreferSpeed
             {

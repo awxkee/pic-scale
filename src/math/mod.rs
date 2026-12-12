@@ -35,6 +35,7 @@ pub mod bohman;
 mod consts;
 pub mod cubic;
 mod dd;
+mod fast_divide;
 pub mod gaussian;
 pub mod hann;
 mod jinc;

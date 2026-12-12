@@ -28,10 +28,16 @@
  */
 mod avx512_setr;
 mod check_alpha;
+mod rgba_u8;
 mod rgba_u8_dot_vnni;
 mod utils;
+mod vertical_u8;
 
 pub(crate) use check_alpha::avx512_has_non_constant_cap_alpha_rgba8;
+pub(crate) use rgba_u8::{
+    convolve_horizontal_rgba_avx512_rows_4, convolve_horizontal_rgba_avx512_rows_4_vnni,
+};
 pub(crate) use rgba_u8_dot_vnni::{
     convolve_horizontal_rgba_vnni_row_1, convolve_horizontal_rgba_vnni_row_4,
 };
+pub(crate) use vertical_u8::{convolve_vertical_avx512_row, convolve_vertical_avx512_row_vnni};

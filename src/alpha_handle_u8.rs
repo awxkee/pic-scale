@@ -232,7 +232,7 @@ pub(crate) fn unpremultiply_alpha_rgba(
     let mut _dispatcher: fn(&mut [u8], WorkloadStrategy) = unpremultiply_alpha_rgba_impl;
     #[cfg(all(target_arch = "aarch64", feature = "neon"))]
     {
-        _dispatcher = neon_unpremultiply_alpha_rgba;
+        _dispatcher = neon_unpremultiply_alpha_rgba(workload_strategy);
     }
     #[cfg(all(any(target_arch = "x86_64", target_arch = "x86"), feature = "sse"))]
     {
@@ -243,7 +243,7 @@ pub(crate) fn unpremultiply_alpha_rgba(
     #[cfg(all(target_arch = "x86_64", feature = "avx"))]
     {
         if std::arch::is_x86_feature_detected!("avx2") {
-            _dispatcher = avx_unpremultiply_alpha_rgba;
+            _dispatcher = avx_unpremultiply_alpha_rgba(workload_strategy);
         }
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]

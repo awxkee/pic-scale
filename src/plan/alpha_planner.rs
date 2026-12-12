@@ -34,6 +34,7 @@ use crate::plan::superresolution::plan_intermediate_sizes;
 use crate::plan::supersampling::{supersampling_intermediate_size, supersampling_prefilter};
 use crate::plan::{
     MultiStepResamplePlan, NoopPlan, ResampleNearestPlan, TrampolineFiltering, make_alpha_plan,
+    prefers_horizontal_first,
 };
 use crate::support::check_image_size_overflow;
 use crate::{
@@ -363,9 +364,13 @@ impl AlphaPlanner {
             dst_size: destination_size,
         };
 
+        let mut vertical_taps = 0;
+        let mut horizontal_taps = 0;
+
         let vertical_plan = if should_do_vertical {
             let vertical_filters =
                 T::make_weights(scaler.function, source_size.height, destination_size.height)?;
+            vertical_taps = vertical_filters.kernel_size;
             Some(ImageStore::<T, N>::vertical_plan(
                 vertical_filters,
                 scaler.threading_policy,
@@ -378,6 +383,7 @@ impl AlphaPlanner {
         let horizontal_plan = if should_do_horizontal {
             let horizontal_filters =
                 T::make_weights(scaler.function, source_size.width, destination_size.width)?;
+            horizontal_taps = horizontal_filters.kernel_size;
             Some(ImageStore::<T, N>::horizontal_plan(
                 horizontal_filters,
                 scaler.threading_policy,
@@ -393,6 +399,13 @@ impl AlphaPlanner {
                 vertical_filter: vertical_plan.as_ref().unwrap().clone(),
                 source_size,
                 target_size: destination_size,
+                vertical_tiling: Default::default(),
+                horizontal_first: prefers_horizontal_first::<T, N>(
+                    source_size,
+                    destination_size,
+                    horizontal_taps,
+                    vertical_taps,
+                ),
             }))
         } else {
             None

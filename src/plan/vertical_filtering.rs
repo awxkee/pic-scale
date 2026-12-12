@@ -28,6 +28,7 @@
  */
 use crate::convolution::{ColumnFilter, ColumnSource};
 use crate::filter_weights::{FilterBounds, FilterWeights};
+use crate::plan::ColumnTiling;
 use crate::{ImageSize, ImageStore, ImageStoreMut, ThreadingPolicy};
 #[cfg(feature = "threading")]
 use novtb::{ParallelZonedIterator, TbSliceMut};
@@ -38,15 +39,72 @@ pub(crate) struct VerticalFiltering<T, F, const N: usize> {
     pub(crate) threading_policy: ThreadingPolicy,
 }
 
-impl<T: Send + Sync, F: Send + Sync, const N: usize> ColumnFilter<T, N>
+impl<T: Send + Sync + Copy + Default, F: Send + Sync, const N: usize> VerticalFiltering<T, F, N>
+where
+    [T]: ToOwned<Owned = Vec<T>>,
+{
+    // Kept out of line so the common untiled loops compile as they did without it.
+    #[inline(never)]
+    fn filter_tiled(
+        &self,
+        tiling: ColumnTiling,
+        source: &ImageStore<'_, T, N>,
+        destination: &mut ImageStoreMut<T, N>,
+    ) {
+        let _pool = self
+            .threading_policy
+            .get_nova_pool(ThreadingPolicy::work_size(
+                ImageSize::new(source.width, source.height),
+                ImageSize::new(destination.width, destination.height),
+            ));
+        let dst_stride = destination.stride();
+        let dst_height = destination.height;
+        let bit_depth = destination.bit_depth as u32;
+        let column = ColumnSource {
+            pixels: source.projected(),
+            width: source.width,
+            stride: source.stride(),
+            first_row: 0,
+        };
+        let batch_rows = tiling.batch_rows;
+        let scratch = || vec![T::default(); tiling.scratch_size()];
+        let filter_batch = |batch: usize, pack: &mut Vec<T>, dst: &mut [T]| {
+            let start = batch * batch_rows;
+            let rows = start..(start + batch_rows).min(dst_height);
+            tiling.filter_rows(self, &column, dst, dst_stride, rows, bit_depth, pack);
+        };
+        let dst = destination.projected();
+        // A single output row may carry any stride.
+        let batch_len = dst_stride.saturating_mul(batch_rows);
+        #[cfg(feature = "threading")]
+        dst.tb_par_chunks_mut(batch_len)
+            .for_each_enumerated_with_context(&_pool, scratch, filter_batch);
+        #[cfg(not(feature = "threading"))]
+        {
+            let mut pack = scratch();
+            for (batch, dst) in dst.chunks_mut(batch_len).enumerate() {
+                filter_batch(batch, &mut pack, dst);
+            }
+        }
+    }
+}
+
+impl<T: Send + Sync + Copy + Default, F: Send + Sync, const N: usize> ColumnFilter<T, N>
     for VerticalFiltering<T, F, N>
 where
     [T]: ToOwned<Owned = Vec<T>>,
 {
     fn filter(&self, source: &ImageStore<'_, T, N>, destination: &mut ImageStoreMut<T, N>) {
+        let bounds = |row: usize| self.filter_weights.bounds[row];
+        if let Some(tiling) = ColumnTiling::plan::<T, N>(bounds, source.width, destination.height) {
+            return self.filter_tiled(tiling, source, destination);
+        }
         let _pool = self
             .threading_policy
-            .get_nova_pool(ImageSize::new(destination.width, destination.height));
+            .get_nova_pool(ThreadingPolicy::work_size(
+                ImageSize::new(source.width, source.height),
+                ImageSize::new(destination.width, destination.height),
+            ));
         let src_stride = source.stride();
         let dst_stride = destination.stride();
 
