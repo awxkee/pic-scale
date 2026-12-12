@@ -149,7 +149,7 @@ pub(crate) fn unpremultiply_alpha_rgba_f16(
     #[cfg(all(any(target_arch = "x86_64", target_arch = "x86"), feature = "sse"))]
     {
         if std::arch::is_x86_feature_detected!("sse4.1") {
-            _dispatcher = sse_unpremultiply_alpha_rgba_f16;
+            _dispatcher = sse_unpremultiply_alpha_rgba_f16();
         }
     }
     #[cfg(all(target_arch = "x86_64", feature = "avx"))]

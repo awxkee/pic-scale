@@ -40,12 +40,25 @@ pub(crate) fn convolve_vertical_avx_row(
     weights: &[i16],
     _: u32,
 ) {
+    // SAFETY: The factory selects this kernel only when AVX2 is present.
     unsafe {
-        #[cfg(feature = "avx512")]
-        if std::arch::is_x86_feature_detected!("avxvnni") {
-            return convolve_vertical_avx_row_dot(dst_width, bounds, src, dst, src_stride, weights);
-        }
         convolve_vertical_avx_row_reg(dst_width, bounds, src, dst, src_stride, weights);
+    }
+}
+
+#[cfg(feature = "avx512")]
+pub(crate) fn convolve_vertical_avx_row_vnni(
+    dst_width: usize,
+    bounds: &FilterBounds,
+    src: &[u8],
+    dst: &mut [u8],
+    src_stride: usize,
+    weights: &[i16],
+    _: u32,
+) {
+    // SAFETY: The factory selects this kernel only when AVX-VNNI is present.
+    unsafe {
+        convolve_vertical_avx_row_dot(dst_width, bounds, src, dst, src_stride, weights);
     }
 }
 

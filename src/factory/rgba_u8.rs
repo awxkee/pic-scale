@@ -80,8 +80,10 @@ impl HorizontalFilterPass<u8, f32, 4> for ImageStore<'_, u8, 4> {
                     _dispatcher_1_row = convolve_horizontal_rgba_neon_row;
                 }
                 crate::WorkloadStrategy::PreferSpeed => {
+                    // The Q0.15 rounding of this kernel adds up with the tap count:
+                    // flat colours stay exact up to ~33x, the first one drifts at 36x.
                     #[cfg(feature = "rdm")]
-                    if _scale_factor < 8. && std::arch::is_aarch64_feature_detected!("rdm") {
+                    if _scale_factor < 24. && std::arch::is_aarch64_feature_detected!("rdm") {
                         _dispatcher_4_rows = Some(convolve_horizontal_rgba_neon_rows_4_u8_i16);
                         _dispatcher_1_row = convolve_horizontal_rgba_neon_row_i16;
                     } else {
@@ -140,6 +142,26 @@ impl HorizontalFilterPass<u8, f32, 4> for ImageStore<'_, u8, 4> {
                     convolve_horizontal_rgba_avx_row_1::<true>
                 } else {
                     convolve_horizontal_rgba_avx_row_1::<false>
+                };
+            }
+        }
+        #[cfg(all(feature = "avx512", target_arch = "x86_64"))]
+        {
+            // Measured on Ice Lake and Skylake: the AVX2 rows are faster below four
+            // taps and with their dedicated path around six.
+            let kernel_size = filter_weights.kernel_size;
+            if (kernel_size == 4 || kernel_size >= 8)
+                && std::arch::is_x86_feature_detected!("avx512bw")
+                && std::arch::is_x86_feature_detected!("avx512vl")
+            {
+                use crate::avx512::{
+                    convolve_horizontal_rgba_avx512_rows_4,
+                    convolve_horizontal_rgba_avx512_rows_4_vnni,
+                };
+                _dispatcher_4_rows = if std::arch::is_x86_feature_detected!("avx512vnni") {
+                    Some(convolve_horizontal_rgba_avx512_rows_4_vnni)
+                } else {
+                    Some(convolve_horizontal_rgba_avx512_rows_4)
                 };
             }
         }

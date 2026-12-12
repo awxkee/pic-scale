@@ -95,7 +95,11 @@ fn convolve_pair_f32<const TAPS: usize, const STEP: usize, const VECTORS: usize>
     _: u32,
 ) {
     let zero = vdupq_n_f32(0.0);
-    for x in (0..first.len()).step_by(4 * VECTORS) {
+    let len = first.len();
+    debug_assert!(len >= 4 * VECTORS);
+    for block in (0..len).step_by(4 * VECTORS) {
+        // A last partial block steps back to end on the final sample.
+        let x = block.min(len - 4 * VECTORS);
         let mut first_acc = [zero; VECTORS];
         let mut second_acc = [zero; VECTORS];
         unsafe {
@@ -143,7 +147,7 @@ unsafe fn widen_inputs(ptr: *const f32) -> [float64x2_t; 8] {
 }
 
 #[inline(always)]
-unsafe fn accumulate_f64(acc: &mut [float64x2_t; 8], pixels: [float64x2_t; 8], weight: f64) {
+fn accumulate_f64(acc: &mut [float64x2_t; 8], pixels: [float64x2_t; 8], weight: f64) {
     unsafe {
         let weight = vdupq_n_f64(weight);
         for (acc, pixel) in acc.iter_mut().zip(pixels) {
@@ -153,7 +157,7 @@ unsafe fn accumulate_f64(acc: &mut [float64x2_t; 8], pixels: [float64x2_t; 8], w
 }
 
 #[target_feature(enable = "neon")]
-unsafe fn convolve_pair_f64<const TAPS: usize, const STEP: usize>(
+fn convolve_pair_f64<const TAPS: usize, const STEP: usize>(
     input: &[f32],
     stride: usize,
     first: &mut [f32],
@@ -163,7 +167,11 @@ unsafe fn convolve_pair_f64<const TAPS: usize, const STEP: usize>(
     _: u32,
 ) {
     let zero = vdupq_n_f64(0.0);
-    for x in (0..first.len()).step_by(16) {
+    let len = first.len();
+    debug_assert!(len >= 16);
+    for block in (0..len).step_by(16) {
+        // A last partial block steps back to end on the final sample.
+        let x = block.min(len - 16);
         let mut first_acc = [zero; 8];
         let mut second_acc = [zero; 8];
         unsafe {

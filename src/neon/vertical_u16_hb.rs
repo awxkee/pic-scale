@@ -396,7 +396,11 @@ pub(crate) fn convolve_column_hb_u16_pair(
 
     let max = vdupq_n_u16(((1u32 << bit_depth) - 1) as u16);
     let round = vdupq_n_s32(1 << 5);
-    for x in (0..first.len()).step_by(16) {
+    let len = first.len();
+    debug_assert!(len >= 16);
+    for block in (0..len).step_by(16) {
+        // A last partial block steps back to end on the final sample.
+        let x = block.min(len - 16);
         let mut a = [round; 4];
         let mut b = [round; 4];
         unsafe {
@@ -602,7 +606,7 @@ mod tests {
         }
         for depth in [13, 14, 15, 16] {
             let max = ((1u32 << depth) - 1) as u16;
-            for width in [16usize, 32, 48, 64, 80, 128] {
+            for width in [16usize, 17, 24, 31, 32, 33, 47, 48, 64, 80, 127, 128] {
                 for padding in [0, 5] {
                     let stride = width + padding;
                     let mut src = vec![0xbeef; stride * 13 + width];

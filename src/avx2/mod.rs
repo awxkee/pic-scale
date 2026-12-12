@@ -40,6 +40,7 @@ mod plane_f32_f64;
 mod plane_s16_lb;
 mod plane_u16;
 mod plane_u16_lb;
+mod plane_u8;
 mod rgb_f32;
 mod rgb_f32_f64;
 mod rgb_u16;
@@ -89,6 +90,9 @@ pub(crate) use plane_f32_f64::{
 pub(crate) use plane_s16_lb::{
     convolve_horizontal_plane_avx_i16lp_row, convolve_horizontal_plane_avx_rows_4_i16,
 };
+pub(crate) use plane_u8::{
+    convolve_horizontal_plane_avx_row, convolve_horizontal_plane_avx_rows_4_u8,
+};
 pub(crate) use plane_u16::{
     convolve_horizontal_plane_avx_rows_4_u16_default, convolve_horizontal_plane_avx_rows_4_u16_fma,
     convolve_horizontal_plane_avx_u16_row_default, convolve_horizontal_plane_avx_u16_row_fma,
@@ -111,6 +115,10 @@ pub(crate) use rgb_f32_f64::{
     convolve_horizontal_rgb_avx_rows_4_f32_f64_fma,
 };
 pub(crate) use rgb_u8::{convolve_horizontal_rgb_avx_row_one, convolve_horizontal_rgb_avx_rows_4};
+#[cfg(feature = "avx512")]
+pub(crate) use rgb_u8::{
+    convolve_horizontal_rgb_avx_row_one_dot, convolve_horizontal_rgb_avx_rows_4_dot,
+};
 pub(crate) use rgb_u16::{
     convolve_horizontal_rgb_avx_rows_4_u16_default, convolve_horizontal_rgb_avx_rows_4_u16_fma,
     convolve_horizontal_rgb_avx_u16_row_default, convolve_horizontal_rgb_avx_u16_row_fma,
@@ -159,6 +167,8 @@ pub(crate) use vertical_f32_f64::{
 };
 pub(crate) use vertical_s16_lb::convolve_column_lb_avx2_s16;
 pub(crate) use vertical_u8::convolve_vertical_avx_row;
+#[cfg(feature = "avx512")]
+pub(crate) use vertical_u8::convolve_vertical_avx_row_vnni;
 pub(crate) use vertical_u16::{convolve_column_avx_u16_default, convolve_column_avx_u16_fma};
 pub(crate) use vertical_u16_lb::convolve_column_lb_avx2_u16;
 #[cfg(feature = "avx512")]

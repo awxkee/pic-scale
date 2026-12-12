@@ -32,7 +32,7 @@ use crate::filter_weights::FilterWeights;
 use std::arch::x86_64::*;
 
 #[inline(always)]
-unsafe fn ld4_rgb(src: &[f32]) -> (__m128, __m128, __m128, __m128) {
+fn ld4_rgb(src: &[f32]) -> (__m128, __m128, __m128, __m128) {
     unsafe {
         let px0 = _mm_loadu_ps(src.as_ptr());
         let px1 = _mm_loadu_ps(src.get_unchecked(3..).as_ptr());
@@ -44,7 +44,7 @@ unsafe fn ld4_rgb(src: &[f32]) -> (__m128, __m128, __m128, __m128) {
 }
 
 #[inline(always)]
-unsafe fn ld2_rgb(src: &[f32]) -> (__m128, __m128) {
+fn ld2_rgb(src: &[f32]) -> (__m128, __m128) {
     unsafe {
         let px0 = _mm_loadu_ps(src.as_ptr());
         let mut px1 = _mm_loadu_ps(src.get_unchecked(2..).as_ptr());
@@ -54,7 +54,7 @@ unsafe fn ld2_rgb(src: &[f32]) -> (__m128, __m128) {
 }
 
 #[inline(always)]
-unsafe fn ld1_rgb(src: &[f32]) -> __m128 {
+fn ld1_rgb(src: &[f32]) -> __m128 {
     unsafe {
         _mm_setr_ps(
             *src.get_unchecked(0),

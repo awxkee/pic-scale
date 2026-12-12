@@ -56,11 +56,14 @@ where
 {
     fn filter(&self, source: &ImageStore<'_, T, N>, destination: &mut ImageStoreMut<T, N>) {
         #[cfg(feature = "threading")]
-        use crate::ImageSize;
+        use crate::{ImageSize, ThreadingPolicy};
         #[cfg(feature = "threading")]
         let pool = self
             ._threading_policy
-            .get_nova_pool(ImageSize::new(destination.width, destination.height));
+            .get_nova_pool(ThreadingPolicy::work_size(
+                ImageSize::new(source.width, source.height),
+                ImageSize::new(destination.width, destination.height),
+            ));
 
         let src_stride = source.stride();
         let dst_stride = destination.stride();

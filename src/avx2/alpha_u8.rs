@@ -129,21 +129,33 @@ fn avx_premultiply_alpha_rgba_impl(dst: &mut [u8], src: &[u8]) {
     avx_premultiply_alpha_rgba_impl_row(dst, src, AssociateAlphaDefault::default());
 }
 
-pub(crate) fn avx_unpremultiply_alpha_rgba(in_place: &mut [u8], strategy: WorkloadStrategy) {
-    unsafe {
-        match strategy {
-            WorkloadStrategy::PreferQuality if std::arch::is_x86_feature_detected!("fma") => {
-                Avx2DisassociateAlpha::<true>.disassociate(in_place)
-            }
-            WorkloadStrategy::PreferQuality => {
-                Avx2DisassociateAlpha::<false>.disassociate(in_place)
-            }
-            WorkloadStrategy::PreferSpeed => avx_unpremultiply_alpha_rgba_impl_row(
-                in_place,
-                Avx2DisassociateAlphaFast::default(),
-            ),
+/// The row kernel for the strategy on this CPU, to be picked once per image.
+/// AVX2 must be available.
+pub(crate) fn avx_unpremultiply_alpha_rgba(
+    strategy: WorkloadStrategy,
+) -> fn(&mut [u8], WorkloadStrategy) {
+    match strategy {
+        WorkloadStrategy::PreferQuality if std::arch::is_x86_feature_detected!("fma") => {
+            avx_unpremultiply_alpha_rgba_quality_fma
         }
+        WorkloadStrategy::PreferQuality => avx_unpremultiply_alpha_rgba_quality,
+        WorkloadStrategy::PreferSpeed => avx_unpremultiply_alpha_rgba_fast,
     }
+}
+
+fn avx_unpremultiply_alpha_rgba_quality_fma(in_place: &mut [u8], _: WorkloadStrategy) {
+    // SAFETY: Selected only when AVX2 and FMA are present.
+    unsafe { Avx2DisassociateAlpha::<true>.disassociate(in_place) }
+}
+
+fn avx_unpremultiply_alpha_rgba_quality(in_place: &mut [u8], _: WorkloadStrategy) {
+    // SAFETY: Selected only when AVX2 is present.
+    unsafe { Avx2DisassociateAlpha::<false>.disassociate(in_place) }
+}
+
+fn avx_unpremultiply_alpha_rgba_fast(in_place: &mut [u8], _: WorkloadStrategy) {
+    // SAFETY: Selected only when AVX2 is present.
+    unsafe { avx_unpremultiply_alpha_rgba_impl_row(in_place, Avx2DisassociateAlphaFast::default()) }
 }
 
 trait DisassociateAlpha {
@@ -392,7 +404,10 @@ mod tests {
                 Avx2DisassociateAlpha::<false>.disassociate(row)
             });
             check_unpremultiply(WorkloadStrategy::PreferQuality, |row| {
-                avx_unpremultiply_alpha_rgba(row, WorkloadStrategy::PreferQuality)
+                avx_unpremultiply_alpha_rgba(WorkloadStrategy::PreferQuality)(
+                    row,
+                    WorkloadStrategy::PreferQuality,
+                )
             });
         }
     }
@@ -401,7 +416,10 @@ mod tests {
     fn avx2_unpremultiply_speed_stays_within_two_of_scalar_reference() {
         if std::arch::is_x86_feature_detected!("avx2") {
             check_unpremultiply(WorkloadStrategy::PreferSpeed, |row| {
-                avx_unpremultiply_alpha_rgba(row, WorkloadStrategy::PreferSpeed)
+                avx_unpremultiply_alpha_rgba(WorkloadStrategy::PreferSpeed)(
+                    row,
+                    WorkloadStrategy::PreferSpeed,
+                )
             });
         }
     }

@@ -641,7 +641,11 @@ pub(crate) fn convolve_column_lb_u16_pair(
 
     let max = vdupq_n_u16(((1u32 << bit_depth) - 1) as u16);
     let round = vdupq_n_s32(1 << (crate::support::PRECISION - 1));
-    for x in (0..first.len()).step_by(16) {
+    let len = first.len();
+    debug_assert!(len >= 16);
+    for block in (0..len).step_by(16) {
+        // A last partial block steps back to end on the final sample.
+        let x = block.min(len - 16);
         let mut a = [round; 4];
         let mut b = [round; 4];
         unsafe {

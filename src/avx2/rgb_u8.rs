@@ -43,20 +43,33 @@ pub(crate) fn convolve_horizontal_rgb_avx_rows_4<
     filter_weights: &FilterWeights<i16>,
     _: u32,
 ) {
+    // SAFETY: The factory selects this kernel only when AVX2 is present.
     unsafe {
-        #[cfg(feature = "avx512")]
-        {
-            if std::arch::is_x86_feature_detected!("avxvnni") {
-                return convolve_horizontal_rgb_avx_rows_4_vnni::<EXACT_FOUR, BROADCAST_REMAINDER>(
-                    src,
-                    src_stride,
-                    dst,
-                    dst_stride,
-                    filter_weights,
-                );
-            }
-        }
         convolve_horizontal_rgb_avx_rows_4_reg::<EXACT_FOUR, BROADCAST_REMAINDER>(
+            src,
+            src_stride,
+            dst,
+            dst_stride,
+            filter_weights,
+        );
+    }
+}
+
+#[cfg(feature = "avx512")]
+pub(crate) fn convolve_horizontal_rgb_avx_rows_4_dot<
+    const EXACT_FOUR: bool,
+    const BROADCAST_REMAINDER: bool,
+>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    filter_weights: &FilterWeights<i16>,
+    _: u32,
+) {
+    // SAFETY: The factory selects this kernel only when AVX-VNNI is present.
+    unsafe {
+        convolve_horizontal_rgb_avx_rows_4_vnni::<EXACT_FOUR, BROADCAST_REMAINDER>(
             src,
             src_stride,
             dst,
@@ -315,6 +328,57 @@ impl<const HAS_DOT: bool> Row4ExecutionUnit<HAS_DOT> {
                         w23,
                     );
                     jx = 4;
+                } else if bounds.size == 6 {
+                    // Lanczos3 upscales land here: two rows share a register, so
+                    // six taps take three multiplies per row pair and no lane folding.
+                    let src_offset = bounds.start * CN;
+                    let w_ptr = weights.as_ptr().cast::<i32>();
+                    let w01 = _mm256_set1_epi32(w_ptr.read_unaligned());
+                    let w23 = _mm256_set1_epi32(w_ptr.add(1).read_unaligned());
+                    let w45 = _mm256_set1_epi32(w_ptr.add(2).read_unaligned());
+                    // Pixels 4 and 5 sit at the end of a window that starts two bytes
+                    // later, so both loads stay inside the 18 bytes of the kernel.
+                    let shuffle_tail = _mm256_setr_epi8(
+                        10, -1, 13, -1, 11, -1, 14, -1, 12, -1, 15, -1, -1, -1, -1, -1, 10, -1, 13,
+                        -1, 11, -1, 14, -1, 12, -1, 15, -1, -1, -1, -1, -1,
+                    );
+                    let load = |row: &[u8]| {
+                        let ptr = row.as_ptr().add(src_offset);
+                        (
+                            _mm_loadu_si128(ptr.cast()),
+                            _mm_loadu_si128(ptr.add(2).cast()),
+                        )
+                    };
+                    let (head0, tail0) = load(src0);
+                    let (head1, tail1) = load(src1);
+                    let (head2, tail2) = load(src2);
+                    let (head3, tail3) = load(src3);
+                    for (store, head, tail) in [
+                        (&mut store_0, (head0, head1), (tail0, tail1)),
+                        (&mut store_1, (head2, head3), (tail2, tail3)),
+                    ] {
+                        let head =
+                            _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(head.0), head.1);
+                        let tail =
+                            _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(tail.0), tail.1);
+                        let mut sum = *store;
+                        sum = _mm256_dot16_avx_epi32::<HAS_DOT>(
+                            sum,
+                            _mm256_shuffle_epi8(head, shuffle_lo),
+                            w01,
+                        );
+                        sum = _mm256_dot16_avx_epi32::<HAS_DOT>(
+                            sum,
+                            _mm256_shuffle_epi8(head, shuffle_hi),
+                            w23,
+                        );
+                        *store = _mm256_dot16_avx_epi32::<HAS_DOT>(
+                            sum,
+                            _mm256_shuffle_epi8(tail, shuffle_tail),
+                            w45,
+                        );
+                    }
+                    jx = 6;
                 } else if bounds.size > 4 {
                     let mut store0 = _mm256_setr_epi32(
                         ROUNDING_CONST,
@@ -574,18 +638,22 @@ pub(crate) fn convolve_horizontal_rgb_avx_row_one<const BROADCAST_REMAINDER: boo
     filter_weights: &FilterWeights<i16>,
     _: u32,
 ) {
+    // SAFETY: The factory selects this kernel only when AVX2 is present.
     unsafe {
-        #[cfg(feature = "avx512")]
-        {
-            if std::arch::is_x86_feature_detected!("avxvnni") {
-                return convolve_horizontal_rgb_avx_row_one_vnni::<BROADCAST_REMAINDER>(
-                    src,
-                    dst,
-                    filter_weights,
-                );
-            }
-        }
         convolve_horizontal_rgb_avx_row_one_reg::<BROADCAST_REMAINDER>(src, dst, filter_weights);
+    }
+}
+
+#[cfg(feature = "avx512")]
+pub(crate) fn convolve_horizontal_rgb_avx_row_one_dot<const BROADCAST_REMAINDER: bool>(
+    src: &[u8],
+    dst: &mut [u8],
+    filter_weights: &FilterWeights<i16>,
+    _: u32,
+) {
+    // SAFETY: The factory selects this kernel only when AVX-VNNI is present.
+    unsafe {
+        convolve_horizontal_rgb_avx_row_one_vnni::<BROADCAST_REMAINDER>(src, dst, filter_weights);
     }
 }
 

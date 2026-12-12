@@ -350,17 +350,27 @@ fn neon_unpremultiply_alpha_rgba_impl_row_rdm(in_place: &mut [u8]) {
     neon_dis_dispatch(in_place, NeonDisassociateAlphaFast::default());
 }
 
-pub(crate) fn neon_unpremultiply_alpha_rgba(in_place: &mut [u8], _strategy: WorkloadStrategy) {
-    let mut _executor: unsafe fn(&mut [u8]) = neon_unpremultiply_alpha_rgba_impl_row;
+/// The row kernel for the strategy on this CPU, to be picked once per image.
+pub(crate) fn neon_unpremultiply_alpha_rgba(
+    _strategy: WorkloadStrategy,
+) -> fn(&mut [u8], WorkloadStrategy) {
     #[cfg(feature = "rdm")]
     {
         if _strategy == WorkloadStrategy::PreferSpeed
             && std::arch::is_aarch64_feature_detected!("rdm")
         {
-            _executor = neon_unpremultiply_alpha_rgba_impl_row_rdm;
+            return neon_unpremultiply_alpha_rgba_rdm;
         }
     }
-    unsafe {
-        _executor(in_place);
-    }
+    neon_unpremultiply_alpha_rgba_default
+}
+
+fn neon_unpremultiply_alpha_rgba_default(in_place: &mut [u8], _: WorkloadStrategy) {
+    neon_unpremultiply_alpha_rgba_impl_row(in_place);
+}
+
+#[cfg(feature = "rdm")]
+fn neon_unpremultiply_alpha_rgba_rdm(in_place: &mut [u8], _: WorkloadStrategy) {
+    // SAFETY: Selected only when RDM is present.
+    unsafe { neon_unpremultiply_alpha_rgba_impl_row_rdm(in_place) }
 }

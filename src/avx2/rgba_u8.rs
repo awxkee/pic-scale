@@ -184,6 +184,40 @@ fn convolve_horizontal_rgba_avx_row_4_impl<
                     _mm256_madd_epi16(_mm256_shuffle_epi8(rows_23, a_shuffle_2_table_hi), w23),
                 );
                 jx = 4;
+            } else if bounds.size == 6 {
+                // Lanczos3 upscales land here: two rows share a register, so six
+                // taps take three multiplies per row pair and no lane folding.
+                let src_offset = bounds.start * CN;
+                let w_ptr = weights.as_ptr().cast::<i32>();
+                let w01 = _mm256_set1_epi32(w_ptr.read_unaligned());
+                let w23 = _mm256_set1_epi32(w_ptr.add(1).read_unaligned());
+                let w45 = _mm256_set1_epi32(w_ptr.add(2).read_unaligned());
+                let load = |row: &[u8]| {
+                    let ptr = row.as_ptr().add(src_offset);
+                    (_mm_loadu_si128(ptr.cast()), _mm_loadu_si64(ptr.add(16)))
+                };
+                let (head0, tail0) = load(src0);
+                let (head1, tail1) = load(src1);
+                let (head2, tail2) = load(src2);
+                let (head3, tail3) = load(src3);
+                for (store, head, tail) in [
+                    (&mut store_0, (head0, head1), (tail0, tail1)),
+                    (&mut store_1, (head2, head3), (tail2, tail3)),
+                ] {
+                    let head = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(head.0), head.1);
+                    let tail = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(tail.0), tail.1);
+                    let taps01 =
+                        _mm256_madd_epi16(_mm256_shuffle_epi8(head, a_shuffle_2_table), w01);
+                    let taps23 =
+                        _mm256_madd_epi16(_mm256_shuffle_epi8(head, a_shuffle_2_table_hi), w23);
+                    let taps45 =
+                        _mm256_madd_epi16(_mm256_shuffle_epi8(tail, a_shuffle_2_table), w45);
+                    *store = _mm256_add_epi32(
+                        _mm256_add_epi32(*store, taps01),
+                        _mm256_add_epi32(taps23, taps45),
+                    );
+                }
+                jx = 6;
             } else if bounds.size > 4 {
                 let mut store_avx0 = init256;
                 let mut store_avx1 = init256;
@@ -589,7 +623,7 @@ mod tests {
             return;
         }
 
-        for taps in [2, 4, 5, 8, 12, 13, 24, 28] {
+        for taps in [2, 4, 5, 6, 7, 8, 12, 13, 24, 28] {
             let src_row_len = (taps + 1) * 4;
             let src_stride = src_row_len + 3;
             let src: Vec<u8> = (0..3 * src_stride + src_row_len)

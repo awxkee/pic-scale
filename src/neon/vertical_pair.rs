@@ -64,7 +64,7 @@ pub(crate) type PairedU16Vertical<F, const N: usize> =
     PairedVertical<u16, F, N, U16_PAIR_TAPS, U16_PAIR_STEP, 16>;
 
 impl<
-    T: Clone + Send + Sync,
+    T: Copy + Default + Send + Sync,
     F: Send + Sync,
     const N: usize,
     const TAPS: usize,
@@ -123,7 +123,7 @@ impl<
         bit_depth: u32,
     ) {
         let row_len = source.width * N;
-        if !row_len.is_multiple_of(TILE) {
+        if row_len < TILE {
             self.filter.run_on_band_rows(source, dst, row, bit_depth);
             return;
         }

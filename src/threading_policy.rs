@@ -92,6 +92,16 @@ impl ThreadingPolicy {
 }
 
 impl ThreadingPolicy {
+    /// Returns the size that stands for the work of resampling `source` into `target`.
+    pub(crate) fn work_size(source: ImageSize, target: ImageSize) -> ImageSize {
+        let source_work = ImageSize::new(source.width / 2, source.height / 2);
+        if source_work.width * source_work.height > target.width * target.height {
+            source_work
+        } else {
+            target
+        }
+    }
+
     pub(crate) fn is_single_worker(&self, _for_size: ImageSize) -> bool {
         #[cfg(feature = "threading")]
         {
@@ -115,6 +125,72 @@ impl ThreadingPolicy {
         #[cfg(not(feature = "threading"))]
         {
             ScalingPool::new(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_follows_the_larger_image() {
+        let photo = ImageSize::new(4000, 3000);
+        let thumbnail = ImageSize::new(400, 300);
+        let half_photo = ImageSize::new(2000, 1500);
+        assert_eq!(ThreadingPolicy::work_size(photo, thumbnail), half_photo);
+        assert_eq!(ThreadingPolicy::work_size(thumbnail, photo), photo);
+        // A mild downscale is still set by its target, as is a one axis resize.
+        let hd = ImageSize::new(1280, 720);
+        assert_eq!(
+            ThreadingPolicy::work_size(ImageSize::new(1920, 1080), hd),
+            hd
+        );
+        let squeezed = ImageSize::new(4000, 1000);
+        assert_eq!(ThreadingPolicy::work_size(photo, squeezed), squeezed);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn adaptive_counts_threads_for_a_strong_downscale() {
+        let photo = ImageSize::new(4000, 3000);
+        let thumbnail = ImageSize::new(400, 300);
+        let cores = ThreadingPolicy::available_parallelism();
+        let work = ThreadingPolicy::work_size(photo, thumbnail);
+        assert_eq!(ThreadingPolicy::Adaptive.thread_count(work), cores.min(45));
+        assert_eq!(ThreadingPolicy::Adaptive.thread_count(thumbnail), 1);
+        // Small images stay on the calling thread in either direction.
+        let small = ThreadingPolicy::work_size(ImageSize::new(640, 480), ImageSize::new(64, 64));
+        assert_eq!(ThreadingPolicy::Adaptive.thread_count(small), 1);
+    }
+
+    #[test]
+    #[cfg(feature = "threading")]
+    fn adaptive_downscale_matches_single_thread() {
+        use crate::{ImageStore, ImageStoreMut, ResamplingFunction, Scaler};
+        let (source_size, target_size) = (ImageSize::new(1200, 900), ImageSize::new(120, 90));
+        let pixels: Vec<u8> = (0..source_size.width * source_size.height * 4)
+            .map(|i| (i.wrapping_mul(2654435761) >> 9) as u8)
+            .collect();
+        let source =
+            ImageStore::<u8, 4>::from_slice(&pixels, source_size.width, source_size.height)
+                .unwrap();
+        for premultiply in [false, true] {
+            let [single, adaptive] =
+                [ThreadingPolicy::Single, ThreadingPolicy::Adaptive].map(|policy| {
+                    let plan = Scaler::new(ResamplingFunction::Lanczos3)
+                        .set_threading_policy(policy)
+                        .plan_rgba_resampling(source_size, target_size, premultiply)
+                        .unwrap();
+                    let mut target =
+                        ImageStoreMut::<u8, 4>::alloc(target_size.width, target_size.height);
+                    plan.resample(&source, &mut target).unwrap();
+                    target.as_bytes().to_vec()
+                });
+            assert!(
+                single == adaptive,
+                "premultiply {premultiply}: outputs differ"
+            );
         }
     }
 }

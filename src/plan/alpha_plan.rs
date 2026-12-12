@@ -99,7 +99,12 @@ impl AlphaPlan {
         };
         let (alpha_scratch, filter_scratch) = scratch.split_at_mut(alpha_size);
 
-        let pool = self.threading_policy.get_nova_pool(self.target_size);
+        let pool = self
+            .threading_policy
+            .get_nova_pool(ThreadingPolicy::work_size(
+                self.source_size,
+                self.target_size,
+            ));
         let premultiplied;
         let source = if premultiply {
             premultiplied = premultiply_alpha(store, alpha_scratch, into.bit_depth, &pool)?;
@@ -138,6 +143,50 @@ where
         stride: store.width * N,
         bit_depth,
     })
+}
+
+/// Whether a plan over both axes may premultiply its source piecewise.
+fn premultiplies_in_bands<T: 'static, const N: usize>(
+    needs_alpha_forward: bool,
+    needs_alpha_backward: bool,
+) -> bool {
+    N == 4
+        && (TypeId::of::<T>() == TypeId::of::<u8>()
+            || TypeId::of::<T>() == TypeId::of::<u16>()
+            || TypeId::of::<T>() == TypeId::of::<f32>())
+        && needs_alpha_forward
+        && needs_alpha_backward
+}
+
+/// Premultiplies source rows `rows` of `store` into the packed rows of `staged`.
+fn premultiply_rows<T, const N: usize>(
+    store: &ImageStore<'_, T, N>,
+    rows: Range<usize>,
+    staged: &mut [T],
+    bit_depth: usize,
+    pool: &ScalingPool,
+) where
+    T: Copy + Send + Sync + Clone + Debug + Default + 'static,
+    for<'b> ImageStore<'b, T, N>: AssociateAlpha<T, N>,
+{
+    let stride = store.stride();
+    let input = ImageStore::<T, N> {
+        buffer: std::borrow::Cow::Borrowed(&store.buffer[rows.start * stride..]),
+        channels: N,
+        width: store.width,
+        height: rows.len(),
+        stride,
+        bit_depth: store.bit_depth,
+    };
+    let mut output = ImageStoreMut::<T, N> {
+        buffer: crate::image_store::BufferStore::Borrowed(staged),
+        channels: N,
+        width: store.width,
+        height: rows.len(),
+        stride: store.width * N,
+        bit_depth,
+    };
+    input.premultiply_alpha(&mut output, pool);
 }
 
 struct AlphaVerticalConvolvePlan<T: Send + Sync, const N: usize> {
@@ -263,7 +312,7 @@ impl<T: Send + Sync + Clone, const N: usize> AlphaBothAxesConvolvePlan<T, N> {
         if self.streaming {
             self.trampoline_filter.scratch_size()
         } else {
-            self.alpha.source_size.width * self.alpha.target_size.height * N
+            self.trampoline_filter.materialized_scratch_size()
         }
     }
 
@@ -275,6 +324,17 @@ impl<T: Send + Sync + Clone, const N: usize> AlphaBothAxesConvolvePlan<T, N> {
     ) -> Result<(), PicScaleError> {
         if self.streaming {
             self.trampoline_filter.filter(source, into, scratch);
+        } else if self.trampoline_filter.horizontal_first {
+            let mut new_image_horizontal = ImageStoreMut::<T, N>::from_slice(
+                scratch,
+                self.alpha.target_size.width,
+                source.height,
+            )?;
+            new_image_horizontal.bit_depth = into.bit_depth;
+            self.horizontal_filter
+                .filter(source, &mut new_image_horizontal);
+            let new_immutable_store = new_image_horizontal.to_immutable();
+            self.vertical_filter.filter(&new_immutable_store, into);
         } else {
             let mut new_image_vertical = ImageStoreMut::<T, N>::from_slice(
                 scratch,
@@ -312,14 +372,32 @@ where
     for<'a> ImageStore<'a, T, N>: AssociateAlpha<T, N>,
     for<'a> ImageStoreMut<'a, T, N>: CheckStoreDensity + UnassociateAlpha<T, N>,
 {
+    /// Workers that stage source rows at the same time.
+    fn staging_workers(&self) -> usize {
+        if self.streaming {
+            return 1;
+        }
+        let source_size = self.alpha.source_size;
+        let work = ThreadingPolicy::work_size(source_size, self.alpha.target_size);
+        let groups = source_size
+            .height
+            .div_ceil(self.trampoline_filter.staged_rows());
+        self.alpha.threading_policy.thread_count(work).min(groups)
+    }
+
     fn plan_band_scratch_size(&self) -> Option<usize> {
-        if N == 4
-            && (TypeId::of::<T>() == TypeId::of::<u8>()
-                || TypeId::of::<T>() == TypeId::of::<u16>()
-                || TypeId::of::<T>() == TypeId::of::<f32>())
+        let banded = premultiplies_in_bands::<T, N>(
+            self.alpha.needs_alpha_forward,
+            self.alpha.needs_alpha_backward,
+        );
+        if banded && self.trampoline_filter.horizontal_first {
+            // The horizontal pass reads the source a few rows at a time, so
+            // those are premultiplied into a staging buffer as it goes, one
+            // buffer for every worker of the threaded pass.
+            return Some(self.staging_workers() * self.trampoline_filter.staging_size());
+        }
+        if banded
             && self.streaming
-            && self.alpha.needs_alpha_forward
-            && self.alpha.needs_alpha_backward
             && self.alpha.target_size.width < self.alpha.source_size.width
             && self.alpha.target_size.height < self.alpha.source_size.height
             && self.alpha.target_size.height > ALPHA_BAND_ROWS
@@ -370,7 +448,77 @@ where
         let pool = self
             .alpha
             .threading_policy
-            .get_nova_pool(self.alpha.target_size);
+            .get_nova_pool(ThreadingPolicy::work_size(
+                self.alpha.source_size,
+                self.alpha.target_size,
+            ));
+        if self.trampoline_filter.horizontal_first {
+            let bit_depth = into.bit_depth;
+            #[cfg(feature = "threading")]
+            if !self.streaming {
+                use novtb::{ParallelZonedIterator, TbSliceMut};
+                let target_row_len = self.alpha.target_size.width * N;
+                let filter = &self.trampoline_filter;
+                let staged_rows = filter.staged_rows();
+                // Each worker takes one buffer of the scratch. Should there be
+                // more workers than the plan counted, the rest allocate theirs.
+                let buffers = std::sync::Mutex::new(alpha.chunks_exact_mut(filter.staging_size()));
+                intermediate
+                    .tb_par_chunks_mut(target_row_len * staged_rows)
+                    .for_each_enumerated_with_context(
+                        &pool,
+                        || {
+                            let reserved = buffers.lock().ok().and_then(|mut left| left.next());
+                            let spare = match reserved {
+                                Some(_) => Vec::new(),
+                                None => vec![T::default(); filter.staging_size()],
+                            };
+                            (reserved, spare, ScalingPool::new(1))
+                        },
+                        |chunk, (reserved, spare, single), filtered| {
+                            let first = chunk * staged_rows;
+                            let count = filtered.len() / target_row_len;
+                            let staged = match reserved {
+                                Some(buffer) => &mut buffer[..count * row_len],
+                                None => &mut spare[..count * row_len],
+                            };
+                            premultiply_rows(
+                                store,
+                                first..first + count,
+                                staged,
+                                bit_depth,
+                                single,
+                            );
+                            filter.filter_rows_horizontally(
+                                staged,
+                                row_len,
+                                filtered,
+                                count,
+                                bit_depth as u32,
+                            );
+                        },
+                    );
+                let mut horizontal = ImageStoreMut::<T, N>::from_slice(
+                    intermediate,
+                    self.alpha.target_size.width,
+                    store.height,
+                )?;
+                horizontal.bit_depth = bit_depth;
+                self.vertical_filter
+                    .filter(&horizontal.to_immutable(), into);
+                into.unpremultiply_alpha(&pool, self.alpha.workload_strategy);
+                return Ok(());
+            }
+            self.trampoline_filter.filter_horizontal_first_staged(
+                store,
+                into,
+                intermediate,
+                alpha,
+                &mut |rows, staged| premultiply_rows(store, rows, staged, bit_depth, &pool),
+            );
+            into.unpremultiply_alpha(&pool, self.alpha.workload_strategy);
+            return Ok(());
+        }
         let mut previous: Range<usize> = 0..0;
 
         for rows in self.bands() {
@@ -502,10 +650,21 @@ where
                 horizontal_filter: horizontal_plan.expect("Horizontal plan is expected"),
                 vertical_filter: vertical_plan.expect("Vertical plan is expected"),
                 trampoline_filter: trampoline_filter.expect("Trampoline filter plan is expected"),
-                streaming: threading_policy.is_single_worker(destination_size),
+                streaming: threading_policy
+                    .is_single_worker(ThreadingPolicy::work_size(source_size, destination_size)),
                 band_scratch_size: None,
             };
             plan.band_scratch_size = plan.plan_band_scratch_size();
+            if plan.band_scratch_size.is_none()
+                && !plan.streaming
+                && threading_policy.is_single_worker(destination_size)
+            {
+                // A small target used to keep this plan on one worker, where the
+                // source is premultiplied in bands. Threads would need all of it.
+                plan.streaming = true;
+                plan.band_scratch_size = plan.plan_band_scratch_size();
+                plan.streaming = plan.band_scratch_size.is_some();
+            }
             Arc::new(plan)
         }
         (true, false) => Arc::new(AlphaVerticalConvolvePlan {
@@ -620,6 +779,70 @@ mod tests {
                     actual, expected,
                     "{source_size:?} → {target_size:?}, frame {frame}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn rows_first_rgba8_premultiplies_a_few_rows_at_a_time() {
+        // Shapes that filter rows first. The source heights leave a partial
+        // group of staged rows, and one is shorter than a whole group.
+        for (source_size, target_size) in [
+            (ImageSize::new(600, 40), ImageSize::new(30, 37)),
+            (ImageSize::new(900, 131), ImageSize::new(41, 97)),
+            (ImageSize::new(400, 9), ImageSize::new(20, 7)),
+        ] {
+            let pool = ThreadingPolicy::Single.get_nova_pool(target_size);
+            let reference_plan = Scaler::new(ResamplingFunction::Lanczos3)
+                .plan_rgba_resampling(source_size, target_size, false)
+                .unwrap();
+            let src_stride = source_size.width * 4 + 5;
+            let len = (source_size.height - 1) * src_stride + source_size.width * 4;
+            let pixels: Vec<u8> = (0..len).map(|i| (i * 37 + i / 17) as u8).collect();
+            let mut source =
+                ImageStore::from_slice(&pixels, source_size.width, source_size.height).unwrap();
+            source.stride = src_stride;
+
+            let full_alpha_size = source_size.width * source_size.height * 4;
+            let mut full_alpha = vec![0; full_alpha_size];
+            let input = premultiply_alpha(&source, &mut full_alpha, 0, &pool).unwrap();
+            let mut expected = ImageStoreMut::<u8, 4>::alloc(target_size.width, target_size.height);
+            reference_plan.resample(&input, &mut expected).unwrap();
+            expected.unpremultiply_alpha(&pool, WorkloadStrategy::default());
+
+            for policy in [ThreadingPolicy::Single, ThreadingPolicy::Fixed(3)] {
+                let mut scaler = Scaler::new(ResamplingFunction::Lanczos3);
+                scaler.set_threading_policy(policy);
+                let plan = scaler
+                    .plan_rgba_resampling(source_size, target_size, true)
+                    .unwrap();
+                let required = plan.scratch_size();
+                // Sixteen rows per worker, or all of a shorter source.
+                let staged = 16.min(source_size.height) * source_size.width * 4;
+                let intermediate = target_size.width * source_size.height * 4;
+                let workers = if policy == ThreadingPolicy::Single {
+                    1
+                } else {
+                    3
+                };
+                assert!(
+                    required <= workers * staged + intermediate,
+                    "{source_size:?} → {target_size:?}, {policy:?}: {required} samples of scratch"
+                );
+                let mut actual =
+                    ImageStoreMut::<u8, 4>::alloc(target_size.width, target_size.height);
+                plan.resample(&source, &mut actual).unwrap();
+                assert_eq!(
+                    actual.as_bytes(),
+                    expected.as_bytes(),
+                    "{source_size:?} → {target_size:?}, {policy:?}"
+                );
+                let mut scratch = vec![0x5a; required + 3];
+                actual.projected().fill(0);
+                plan.resample_with_scratch(&source, &mut actual, &mut scratch[..required])
+                    .unwrap();
+                assert_eq!(scratch[required..], [0x5a; 3]);
+                assert_eq!(actual.as_bytes(), expected.as_bytes());
             }
         }
     }
