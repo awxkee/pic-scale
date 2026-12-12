@@ -192,6 +192,7 @@ pub(crate) fn default_u16_column_plan<const CN: usize>(
         #[cfg(all(target_arch = "aarch64", feature = "sve"))]
         {
             if options.bit_depth <= 15
+                && filter_weights.kernel_size >= 12
                 && std::arch::is_aarch64_feature_detected!("sve2")
                 && (options.bit_depth < 15 || !filter_weights.has_single_tap())
             {

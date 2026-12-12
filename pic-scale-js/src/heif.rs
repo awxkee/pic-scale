@@ -59,7 +59,10 @@ fn to_core_orientation(orientation: hpvcd::Orientation) -> crate::metadata::Orie
     }
 }
 
-pub(crate) fn decode_heic(bytes: &[u8]) -> crate::core::Result<DynamicImage> {
+/// Decodes a HEIC image. Returns the pixels (cropped and oriented) and the ICC
+/// profile from the `colr` `prof`/`rICC` box, if any. The YCbCr→RGB conversion
+/// keeps the source primaries, so the pixels are in that profile's space.
+pub(crate) fn decode_heic(bytes: &[u8]) -> crate::core::Result<(DynamicImage, Option<Vec<u8>>)> {
     use hpvcd::{ChromaFormat, MatrixCoefficients, PlanarImage};
     use yuv::{
         YuvPlanarImage, YuvPlanarImageWithAlpha, YuvRange, YuvStandardMatrix, i010_alpha_to_rgba10,
@@ -74,7 +77,9 @@ pub(crate) fn decode_heic(bytes: &[u8]) -> crate::core::Result<DynamicImage> {
         yuv444_alpha_to_rgba, yuv444_to_rgb,
     };
 
-    let dec = hpvcd::decode_heic_yuv(bytes).map_err(|e| PicError::Format(format!("hpvcd: {e}")))?;
+    let mut dec =
+        hpvcd::decode_heic_yuv(bytes).map_err(|e| PicError::Format(format!("hpvcd: {e}")))?;
+    let icc = dec.color.icc.take();
 
     let w = dec.width() as u32;
     let h = dec.height() as u32;
@@ -115,7 +120,7 @@ pub(crate) fn decode_heic(bytes: &[u8]) -> crate::core::Result<DynamicImage> {
 
     if dec.chroma == ChromaFormat::Monochrome {
         let img = decode_monochrome(dec.planes, w, h, is_12)?;
-        return Ok(finish_heic(img, dec.clean_aperture, dec.orientation));
+        return Ok((finish_heic(img, dec.clean_aperture, dec.orientation), icc));
     }
 
     let rgb_stride = w * 3;
@@ -329,7 +334,7 @@ pub(crate) fn decode_heic(bytes: &[u8]) -> crate::core::Result<DynamicImage> {
         }
     };
 
-    Ok(finish_heic(img, dec.clean_aperture, dec.orientation))
+    Ok((finish_heic(img, dec.clean_aperture, dec.orientation), icc))
 }
 
 fn rgb8_image(w: u32, h: u32, buf: Vec<u8>) -> crate::core::Result<DynamicImage> {

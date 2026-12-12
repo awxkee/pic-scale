@@ -79,9 +79,85 @@ pub struct EncodeOpts {
     pub quality: Option<u32>,
 }
 
+/// Metadata written by `toBuffer`/`save` for an image that was never resized.
+const DEFAULT_OUTPUT_META: MetadataOptions = MetadataOptions {
+    icc: true,
+    exif: true,
+    xmp: false,
+};
+
+fn quality_of(opts: Option<EncodeOpts>) -> u8 {
+    opts.and_then(|o| o.quality).unwrap_or(85).clamp(1, 100) as u8
+}
+
+struct ResizeParams {
+    filter: String,
+    mode: ResizeMode,
+    premultiply_alpha: bool,
+    workers: usize,
+    bg: BgColor,
+    auto_orient: bool,
+    meta: MetadataOptions,
+}
+
+impl ResizeParams {
+    fn parse(opts: Option<ResizeOptions>) -> Result<Self> {
+        let opts = opts.unwrap_or(ResizeOptions {
+            filter: None,
+            mode: None,
+            premultiply_alpha: None,
+            workers: None,
+            bg_color: None,
+            with_icc: None,
+            with_exif: None,
+            with_xmp: None,
+            auto_orient: None,
+        });
+        let bg = opts
+            .bg_color
+            .as_deref()
+            .map(|c| BgColor {
+                r: c.first().copied().unwrap_or(0),
+                g: c.get(1).copied().unwrap_or(0),
+                b: c.get(2).copied().unwrap_or(0),
+                a: c.get(3).copied().unwrap_or(0),
+            })
+            .unwrap_or_default();
+        Ok(ResizeParams {
+            filter: opts.filter.unwrap_or_else(|| "lanczos".into()),
+            mode: ResizeMode::parse(opts.mode.as_deref().unwrap_or("fill")).map_err(map_err)?,
+            premultiply_alpha: opts.premultiply_alpha.unwrap_or(true),
+            workers: opts.workers.unwrap_or(1) as usize,
+            bg,
+            auto_orient: opts.auto_orient.unwrap_or(true),
+            meta: MetadataOptions {
+                icc: opts.with_icc.unwrap_or(true),
+                exif: opts.with_exif.unwrap_or(true),
+                xmp: opts.with_xmp.unwrap_or(false),
+            },
+        })
+    }
+
+    /// Auto-orient (optional), then a single crop/scale/pad pass for `mode`.
+    fn run(&self, core: &CoreImage, width: u32, height: u32) -> crate::core::Result<CoreImage> {
+        core.auto_oriented(self.auto_orient).resize_mode(
+            width,
+            height,
+            &self.filter,
+            self.mode,
+            self.premultiply_alpha,
+            self.workers,
+            self.bg,
+        )
+    }
+}
+
 #[napi]
 pub struct Image {
     pub(crate) core: Arc<CoreImage>,
+    /// Metadata selection (`withIcc`/`withExif`/`withXmp` of the resize that
+    /// produced this image) applied by `toBuffer`/`save`.
+    pub(crate) output_meta: MetadataOptions,
 }
 
 unsafe impl Send for Image {}
@@ -99,6 +175,7 @@ impl Image {
             .map_err(map_err)?;
         Ok(Image {
             core: Arc::new(img),
+            output_meta: DEFAULT_OUTPUT_META,
         })
     }
 
@@ -108,6 +185,7 @@ impl Image {
         let img = CoreImage::from_bytes(&data).map_err(map_err)?;
         Ok(Image {
             core: Arc::new(img),
+            output_meta: DEFAULT_OUTPUT_META,
         })
     }
 
@@ -140,48 +218,16 @@ impl Image {
         height: u32,
         opts: Option<ResizeOptions>,
     ) -> Result<Image> {
-        let opts = opts.unwrap_or(ResizeOptions {
-            filter: None,
-            mode: None,
-            premultiply_alpha: None,
-            workers: None,
-            bg_color: None,
-            with_icc: None,
-            with_exif: None,
-            with_xmp: None,
-            auto_orient: None,
-        });
-        let filter = opts.filter.clone().unwrap_or_else(|| "lanczos".into());
-        let mode = ResizeMode::parse(opts.mode.as_deref().unwrap_or("fill")).map_err(map_err)?;
-        let premul = opts.premultiply_alpha.unwrap_or(true);
-        let workers = opts.workers.unwrap_or(1) as usize;
-        let bg = opts
-            .bg_color
-            .as_deref()
-            .map(|c| BgColor {
-                r: c.first().copied().unwrap_or(0),
-                g: c.get(1).copied().unwrap_or(0),
-                b: c.get(2).copied().unwrap_or(0),
-                a: c.get(3).copied().unwrap_or(0),
-            })
-            .unwrap_or_default();
-        let meta_opts = MetadataOptions {
-            icc: opts.with_icc.unwrap_or(true),
-            exif: opts.with_exif.unwrap_or(true),
-            xmp: opts.with_xmp.unwrap_or(false),
-            auto_orient: opts.auto_orient.unwrap_or(true),
-        };
+        let params = ResizeParams::parse(opts)?;
+        let output_meta = params.meta;
         let core = Arc::clone(&self.core);
-        let resized = tokio::task::spawn_blocking(move || {
-            let (oriented, _) =
-                core.resize_with_metadata(width, height, &filter, premul, workers, &meta_opts)?;
-            oriented.resize_mode(width, height, &filter, mode, premul, workers, bg)
-        })
-        .await
-        .map_err(|e| napi::Error::from_reason(e.to_string()))?
-        .map_err(map_err)?;
+        let resized = tokio::task::spawn_blocking(move || params.run(&core, width, height))
+            .await
+            .map_err(|e| napi::Error::from_reason(e.to_string()))?
+            .map_err(map_err)?;
         Ok(Image {
             core: Arc::new(resized),
+            output_meta,
         })
     }
 
@@ -193,46 +239,11 @@ impl Image {
         height: u32,
         opts: Option<ResizeOptions>,
     ) -> Result<Image> {
-        let opts = opts.unwrap_or(ResizeOptions {
-            filter: None,
-            mode: None,
-            premultiply_alpha: None,
-            workers: None,
-            bg_color: None,
-            with_icc: None,
-            with_exif: None,
-            with_xmp: None,
-            auto_orient: None,
-        });
-        let filter = opts.filter.as_deref().unwrap_or("lanczos");
-        let mode = ResizeMode::parse(opts.mode.as_deref().unwrap_or("fill")).map_err(map_err)?;
-        let premul = opts.premultiply_alpha.unwrap_or(true);
-        let workers = opts.workers.unwrap_or(1) as usize;
-        let bg = opts
-            .bg_color
-            .as_deref()
-            .map(|c| BgColor {
-                r: c.first().copied().unwrap_or(0),
-                g: c.get(1).copied().unwrap_or(0),
-                b: c.get(2).copied().unwrap_or(0),
-                a: c.get(3).copied().unwrap_or(0),
-            })
-            .unwrap_or_default();
-        let meta_opts = MetadataOptions {
-            icc: opts.with_icc.unwrap_or(true),
-            exif: opts.with_exif.unwrap_or(true),
-            xmp: opts.with_xmp.unwrap_or(false),
-            auto_orient: opts.auto_orient.unwrap_or(true),
-        };
-        let (oriented, _) = self
-            .core
-            .resize_with_metadata(width, height, filter, premul, workers, &meta_opts)
-            .map_err(map_err)?;
-        let resized = oriented
-            .resize_mode(width, height, filter, mode, premul, workers, bg)
-            .map_err(map_err)?;
+        let params = ResizeParams::parse(opts)?;
+        let resized = params.run(&self.core, width, height).map_err(map_err)?;
         Ok(Image {
             core: Arc::new(resized),
+            output_meta: params.meta,
         })
     }
 
@@ -244,21 +255,14 @@ impl Image {
         opts: Option<EncodeOpts>,
     ) -> Result<Buffer> {
         let fmt = format.unwrap_or_else(|| "png".into());
-        let quality = opts.and_then(|o| o.quality).unwrap_or(85) as u8;
         let enc = EncodeOptions {
             format: fmt,
-            quality,
+            quality: quality_of(opts),
         };
-        let meta = self.core.metadata.clone();
+        let meta_opts = self.output_meta;
         let core = Arc::clone(&self.core);
         let bytes = tokio::task::spawn_blocking(move || {
-            let meta_opts = MetadataOptions {
-                icc: true,
-                exif: true,
-                xmp: false,
-                auto_orient: false,
-            };
-            core.encode_with_metadata(&enc, meta.as_ref(), &meta_opts)
+            core.encode_with_metadata(&enc, core.metadata.as_ref(), &meta_opts)
         })
         .await
         .map_err(|e| napi::Error::from_reason(e.to_string()))?
@@ -274,20 +278,13 @@ impl Image {
         opts: Option<EncodeOpts>,
     ) -> Result<Buffer> {
         let fmt = format.unwrap_or_else(|| "png".into());
-        let quality = opts.and_then(|o| o.quality).unwrap_or(85) as u8;
         let enc = EncodeOptions {
             format: fmt,
-            quality,
-        };
-        let meta_opts = MetadataOptions {
-            icc: true,
-            exif: true,
-            xmp: false,
-            auto_orient: false,
+            quality: quality_of(opts),
         };
         let bytes = self
             .core
-            .encode_with_metadata(&enc, self.core.metadata.as_ref(), &meta_opts)
+            .encode_with_metadata(&enc, self.core.metadata.as_ref(), &self.output_meta)
             .map_err(map_err)?;
         Ok(Buffer::from(bytes))
     }
@@ -295,9 +292,10 @@ impl Image {
     /// Save to a file — async, format inferred from extension. Injects ICC+EXIF.
     #[napi]
     pub async fn save(&self, path: String, opts: Option<EncodeOpts>) -> Result<()> {
-        let quality = opts.and_then(|o| o.quality).unwrap_or(85) as u8;
+        let quality = quality_of(opts);
+        let meta_opts = self.output_meta;
         let core = Arc::clone(&self.core);
-        tokio::task::spawn_blocking(move || core.save(&path, quality))
+        tokio::task::spawn_blocking(move || core.save(&path, quality, &meta_opts))
             .await
             .map_err(|e| napi::Error::from_reason(e.to_string()))?
             .map_err(map_err)
@@ -311,6 +309,7 @@ impl Image {
                 inner: self.core.inner.clone(),
                 metadata: self.core.metadata.clone(),
             }),
+            output_meta: self.output_meta,
         }
     }
 

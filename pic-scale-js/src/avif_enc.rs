@@ -40,7 +40,6 @@ pub struct AvifOptions {
 }
 
 impl AvifOptions {
-    #[inline]
     pub fn new(config: EncodeConfig) -> Self {
         Self {
             config,

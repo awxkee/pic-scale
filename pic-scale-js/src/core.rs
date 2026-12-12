@@ -26,8 +26,14 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::metadata::{Metadata, MetadataOptions, Orientation, extract, inject};
-use image::{DynamicImage, ImageFormat, ImageReader};
+use crate::metadata::{
+    Metadata, MetadataOptions, Orientation, exif_tiff, extract, inject, reset_exif_orientation,
+};
+use image::io::{
+    DecodedAnimationAttributes, DecodedImageAttributes, DecoderPreparedImage, FormatAttributes,
+    SequenceControl,
+};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReaderOptions, ImageResult};
 
 use crate::avif_enc::{AvifOptions, DynamicImageAvifExt};
 use crate::heif::encode_heic;
@@ -38,6 +44,7 @@ use pic_scale::{
     ImageSize, ImageStore, ImageStoreMut, PicScaleError, ResamplingFunction, Scaler,
     ThreadingPolicy, WorkloadStrategy,
 };
+use std::borrow::Cow;
 use std::io::Cursor;
 use std::num::NonZeroUsize;
 
@@ -162,8 +169,56 @@ fn is_heic(bytes: &[u8]) -> bool {
     )
 }
 
+/// Forwards to the wrapped decoder and records its ICC profile right after
+/// `prepare_image`: per-image metadata (TIFF) is only valid between preparing
+/// and reading the image, and `DynamicImage::from_decoder` does both.
+struct IccCapture<'a, D> {
+    inner: D,
+    icc: &'a mut Option<Vec<u8>>,
+}
+
+impl<D: ImageDecoder> ImageDecoder for IccCapture<'_, D> {
+    fn set_limits(&mut self, limits: image::Limits) -> ImageResult<()> {
+        self.inner.set_limits(limits)
+    }
+    fn format_attributes(&self) -> FormatAttributes {
+        self.inner.format_attributes()
+    }
+    fn animation_attributes(&mut self) -> Option<DecodedAnimationAttributes> {
+        self.inner.animation_attributes()
+    }
+    fn prepare_image(&mut self) -> ImageResult<DecoderPreparedImage> {
+        let prepared = self.inner.prepare_image()?;
+        // A missing, unsupported or malformed profile must not fail the decode.
+        *self.icc = self.inner.icc_profile().ok().flatten();
+        Ok(prepared)
+    }
+    fn read_image(&mut self, buf: &mut [u8]) -> ImageResult<DecodedImageAttributes> {
+        self.inner.read_image(buf)
+    }
+    fn icc_profile(&mut self) -> ImageResult<Option<Vec<u8>>> {
+        self.inner.icc_profile()
+    }
+    fn exif_metadata(&mut self) -> ImageResult<Option<Vec<u8>>> {
+        self.inner.exif_metadata()
+    }
+    fn xmp_metadata(&mut self) -> ImageResult<Option<Vec<u8>>> {
+        self.inner.xmp_metadata()
+    }
+    fn iptc_metadata(&mut self) -> ImageResult<Option<Vec<u8>>> {
+        self.inner.iptc_metadata()
+    }
+    fn more_images(&self) -> SequenceControl {
+        self.inner.more_images()
+    }
+    fn finish(&mut self) -> ImageResult<()> {
+        self.inner.finish()
+    }
+}
+
 /// Decoded image held in memory. Wraps a `DynamicImage` and exposes
 /// decode / resize / encode operations that work on both NAPI and WASM targets.
+#[derive(Clone)]
 pub struct CoreImage {
     pub inner: DynamicImage,
     pub metadata: Option<Metadata>,
@@ -182,27 +237,52 @@ impl CoreImage {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let mut meta = extract(bytes);
 
-        // HEIC/HEIF: detect by ISOBMFF ftyp box and call libheif directly.
+        // HEIC/HEIF: detect by ISOBMFF ftyp box and decode with hpvcd.
         // The image crate has no native HEIC support so we bypass ImageReader.
         if is_heic(bytes) && !is_avif(bytes) {
+            // hpvcd applies irot/imir itself.
             meta.orientation = Orientation::Normal;
             use crate::heif::decode_heic;
-            let img = decode_heic(bytes)?;
+            let (img, icc) = decode_heic(bytes)?;
+            meta.icc = icc.or(meta.icc);
             return Ok(CoreImage {
                 inner: img,
                 metadata: Some(meta),
             });
         }
         if is_jxl(bytes) {
-            let img = decode_jxl(bytes)?;
+            let (img, icc) = decode_jxl(bytes)?;
+            meta.icc = icc.or(meta.icc);
             return Ok(CoreImage {
                 inner: img,
                 metadata: Some(meta),
             });
         }
 
-        let mut reader = ImageReader::new(Cursor::new(bytes))?;
-        let (img, _) = reader.decode()?;
+        // Decode through the raw decoder: `ImageReader::decode` would already
+        // apply the EXIF orientation, and `auto_oriented` applies it again.
+        // `meta.orientation` (read above) keeps it for the `autoOrient` option.
+        let reader = ImageReaderOptions::new(Cursor::new(bytes)).with_guessed_format()?;
+        let is_tiff = reader.format() == Some(ImageFormat::Tiff);
+        let decoder = reader.into_decoder()?;
+        let mut decoder_icc = None;
+        let img = DynamicImage::from_decoder(IccCapture {
+            inner: decoder,
+            icc: &mut decoder_icc,
+        })?;
+        if is_tiff && decoder_icc.is_none() {
+            // The pinned `image` TIFF decoder only answers `icc_profile` before
+            // its first `prepare_image` (later the tag lookup fails), so read it
+            // from a fresh decoder, which parses just the first IFD.
+            decoder_icc = image::codecs::tiff::TiffDecoder::new(Cursor::new(bytes))
+                .ok()
+                .and_then(|mut d| d.icc_profile().ok().flatten());
+        }
+        // JPEG/PNG/WebP profiles were already read by `extract`; this adds the
+        // formats it does not parse (AVIF, TIFF, ...).
+        if meta.icc.is_none() {
+            meta.icc = decoder_icc;
+        }
         Ok(CoreImage {
             inner: img,
             metadata: Some(meta),
@@ -456,32 +536,33 @@ impl CoreImage {
         meta_opts: &MetadataOptions,
     ) -> Result<Vec<u8>> {
         let fmt_lower = opts.format.to_lowercase();
+        let quality = opts.quality.clamp(1, 100);
+
+        // ICC/EXIF for encoders that embed metadata themselves (HEIF, AVIF, JXL).
+        // Those containers take the raw TIFF stream, not the JPEG APP1 payload.
+        let icc = src_meta
+            .and_then(|m| m.icc.as_deref())
+            .filter(|_| meta_opts.icc);
+        let exif = src_meta
+            .and_then(|m| m.exif.as_deref())
+            .filter(|_| meta_opts.exif)
+            .map(exif_tiff);
 
         if is_heif_format(&fmt_lower) {
-            let icc = if meta_opts.icc {
-                src_meta.and_then(|m| m.icc.as_deref())
-            } else {
-                None
-            };
-            let exif = if meta_opts.exif {
-                src_meta.and_then(|m| m.exif.as_deref())
-            } else {
-                None
-            };
-            return encode_heic(&self.inner, opts.quality, icc, exif);
+            return encode_heic(&self.inner, quality, icc, exif);
         }
         if is_avif_format(&fmt_lower) {
             let mut cfg = maroontree::EncodeConfig::new()
-                .with_quality(opts.quality)
+                .with_quality(quality)
                 .with_threads(
                     std::thread::available_parallelism()
                         .unwrap_or(NonZeroUsize::new(1).unwrap())
                         .get(),
                 );
-            if let Some(icc) = src_meta.and_then(|m| m.icc.as_deref()) {
+            if let Some(icc) = icc {
                 cfg = cfg.with_icc_profile(icc.to_vec());
             }
-            if let Some(exif) = src_meta.and_then(|m| m.exif.as_deref()) {
+            if let Some(exif) = exif {
                 cfg = cfg.with_exif(exif.to_vec());
             }
             let opts = AvifOptions::new(cfg);
@@ -493,37 +574,24 @@ impl CoreImage {
             })?;
             return Ok(encoded);
         }
-        if is_heif_format(&fmt_lower) {
-            return Err(PicError::Format(
-                "HEIF/AVIF encoding is not supported in WASM builds".into(),
-            ));
-        }
-
         if is_jxl_format(&fmt_lower) {
-            let icc = if meta_opts.icc {
-                src_meta.and_then(|m| m.icc.as_deref())
-            } else {
-                None
-            };
-            let exif = if meta_opts.exif {
-                src_meta.and_then(|m| m.exif.as_deref())
-            } else {
-                None
-            };
-            return encode_jxl(&self.inner, opts.quality, icc, exif);
+            return encode_jxl(&self.inner, quality, icc, exif);
         }
 
         let fmt = parse_format(&opts.format)?;
-        let mut buf = Vec::new();
-        let mut cursor = Cursor::new(&mut buf);
-
-        if fmt == ImageFormat::Jpeg {
-            use image::codecs::jpeg::JpegEncoder;
-            let encoder = JpegEncoder::new_with_quality(&mut cursor, opts.quality);
-            self.inner.write_with_encoder(encoder)?;
-        } else {
-            self.inner.write_to(&mut cursor, fmt)?;
-        }
+        let mut buf = match encode_image_crate(&self.inner, fmt, quality) {
+            // Some encoders accept only a subset of pixel types (QOI: RGB8/RGBA8,
+            // TIFF: no LA8, ICO: no float). Retry with an 8-bit RGB(A) copy.
+            Err(PicError::Image(image::ImageError::Unsupported(_))) => {
+                let fallback = if self.inner.color().has_alpha() {
+                    DynamicImage::ImageRgba8(self.inner.to_rgba8())
+                } else {
+                    DynamicImage::ImageRgb8(self.inner.to_rgb8())
+                };
+                encode_image_crate(&fallback, fmt, quality)?
+            }
+            r => r?,
+        };
 
         if let Some(meta) = src_meta {
             buf = inject(buf, meta, meta_opts)?;
@@ -531,58 +599,36 @@ impl CoreImage {
         Ok(buf)
     }
 
-    /// Apply EXIF orientation then resize. Propagates metadata to the result.
-    pub fn resize_with_metadata(
-        &self,
-        dst_w: u32,
-        dst_h: u32,
-        filter: &str,
-        premultiply_alpha: bool,
-        workers: usize,
-        meta_opts: &MetadataOptions,
-    ) -> Result<(CoreImage, Option<Metadata>)> {
-        if dst_w == 0 || dst_h == 0 {
-            return Err(PicError::Scale(PicScaleError::Generic(
-                "Dst width and height cannot be 0".to_string(),
-            )));
-        }
-        let area_ok = isize::try_from(dst_w)
-            .ok()
-            .zip(isize::try_from(dst_h).ok())
-            .and_then(|(w, h)| w.checked_mul(h))
-            .is_some();
-        if !area_ok {
-            return Err(PicError::Scale(PicScaleError::Generic(
-                "Dst width or height overflows isize".to_string(),
-            )));
-        }
+    /// Returns the image with its EXIF orientation baked into the pixels when
+    /// `auto_orient` is set. The returned metadata is marked upright (the
+    /// orientation field and the EXIF Orientation tag are reset to 1) so that
+    /// neither a later resize nor a viewer rotates the pixels a second time.
+    pub fn auto_oriented(&self, auto_orient: bool) -> Cow<'_, CoreImage> {
         let orientation = self
             .metadata
             .as_ref()
             .map(|m| m.orientation)
             .unwrap_or(Orientation::Normal);
-        let oriented = if meta_opts.auto_orient && !orientation.is_normal() {
-            CoreImage {
-                inner: apply_orientation(self.inner.clone(), orientation),
-                metadata: self.metadata.clone(),
+        if !auto_orient || orientation.is_normal() {
+            return Cow::Borrowed(self);
+        }
+        let metadata = self.metadata.clone().map(|mut m| {
+            m.orientation = Orientation::Normal;
+            if let Some(exif) = m.exif.as_mut() {
+                reset_exif_orientation(exif);
             }
-        } else {
-            CoreImage {
-                inner: self.inner.clone(),
-                metadata: self.metadata.clone(),
-            }
-        };
-
-        // 2. Resize
-        let resized = oriented.resize(dst_w, dst_h, filter, premultiply_alpha, workers)?;
-        let meta = self.metadata.clone();
-        Ok((resized, meta))
+            m
+        });
+        Cow::Owned(CoreImage {
+            inner: apply_orientation(self.inner.clone(), orientation),
+            metadata,
+        })
     }
 
-    /// Save to a file path (native only). Injects ICC+EXIF into the output.
+    /// Save to a file path (native only). Injects the metadata selected by `meta_opts`.
     /// Supports all formats including HEIC, HEIF, and AVIF via libheif.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn save(&self, path: &str, quality: u8) -> Result<()> {
+    pub fn save(&self, path: &str, quality: u8, meta_opts: &MetadataOptions) -> Result<()> {
         let ext = std::path::Path::new(path)
             .extension()
             .and_then(|e| e.to_str())
@@ -591,16 +637,23 @@ impl CoreImage {
             format: ext.to_string(),
             quality,
         };
-        let meta_opts = MetadataOptions {
-            icc: true,
-            exif: true,
-            xmp: false,
-            auto_orient: false,
-        };
-        let bytes = self.encode_with_metadata(&opts, self.metadata.as_ref(), &meta_opts)?;
+        let bytes = self.encode_with_metadata(&opts, self.metadata.as_ref(), meta_opts)?;
         std::fs::write(path, bytes)?;
         Ok(())
     }
+}
+
+fn encode_image_crate(img: &DynamicImage, fmt: ImageFormat, quality: u8) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    let mut cursor = Cursor::new(&mut buf);
+    if fmt == ImageFormat::Jpeg {
+        use image::codecs::jpeg::JpegEncoder;
+        let encoder = JpegEncoder::new_with_quality(&mut cursor, quality);
+        img.write_with_encoder(encoder)?;
+    } else {
+        img.write_to(&mut cursor, fmt)?;
+    }
+    Ok(buf)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -665,18 +718,11 @@ fn compute_geometry(
         }
         ResizeMode::Cover => {
             let scale = (box_w as f64 / src_w as f64).max(box_h as f64 / src_h as f64);
-            let crop_w = (box_w as f64 / scale).round() as u32;
-            let crop_h = (box_h as f64 / scale).round() as u32;
+            let crop_w = ((box_w as f64 / scale).round() as u32).clamp(1, src_w);
+            let crop_h = ((box_h as f64 / scale).round() as u32).clamp(1, src_h);
             let crop_x = (src_w.saturating_sub(crop_w)) / 2;
             let crop_y = (src_h.saturating_sub(crop_h)) / 2;
-            (
-                crop_x,
-                crop_y,
-                crop_w.min(src_w),
-                crop_h.min(src_h),
-                box_w,
-                box_h,
-            )
+            (crop_x, crop_y, crop_w, crop_h, box_w, box_h)
         }
     }
 }
@@ -693,13 +739,23 @@ impl CoreImage {
         workers: usize,
         bg: BgColor,
     ) -> Result<CoreImage> {
+        let needs_w = mode != ResizeMode::FitHeight;
+        let needs_h = mode != ResizeMode::FitWidth;
+        if (needs_w && box_w == 0) || (needs_h && box_h == 0) {
+            return Err(PicError::Scale(PicScaleError::Generic(
+                "Dst width and height cannot be 0".to_string(),
+            )));
+        }
         let src_w = self.width();
         let src_h = self.height();
+        if src_w == 0 || src_h == 0 {
+            return Err(PicError::Scale(PicScaleError::ZeroImageDimensions));
+        }
         let (crop_x, crop_y, crop_w, crop_h, scale_w, scale_h) =
             compute_geometry(src_w, src_h, box_w, box_h, mode);
 
         let cropped = if crop_x != 0 || crop_y != 0 || crop_w != src_w || crop_h != src_h {
-            CoreImage {
+            Cow::Owned(CoreImage {
                 inner: self.inner.crop(Rect {
                     x: crop_x,
                     y: crop_y,
@@ -707,41 +763,75 @@ impl CoreImage {
                     height: crop_h,
                 }),
                 metadata: self.metadata.clone(),
-            }
+            })
         } else {
-            CoreImage {
-                inner: self.inner.clone(),
-                metadata: self.metadata.clone(),
-            }
+            Cow::Borrowed(self)
         };
 
         let scaled = cropped.resize(scale_w, scale_h, filter, premultiply_alpha, workers)?;
 
         if mode == ResizeMode::Fit && (scale_w != box_w || scale_h != box_h) {
-            let has_alpha = scaled.channels() == 2 || scaled.channels() == 4;
-            let mut canvas = if has_alpha {
-                DynamicImage::new_rgba8(box_w, box_h)
-            } else {
-                DynamicImage::new_rgb8(box_w, box_h)
-            };
-            if has_alpha {
-                for pixel in canvas.as_mut_rgba8().unwrap().pixels_mut() {
-                    *pixel = image::Rgba([bg.r, bg.g, bg.b, bg.a]);
-                }
-            } else {
-                for pixel in canvas.as_mut_rgb8().unwrap().pixels_mut() {
-                    *pixel = image::Rgb([bg.r, bg.g, bg.b]);
-                }
-            }
             let paste_x = (box_w.saturating_sub(scale_w)) / 2;
             let paste_y = (box_h.saturating_sub(scale_h)) / 2;
-            image::imageops::overlay(&mut canvas, &scaled.inner, paste_x as i64, paste_y as i64);
             return Ok(CoreImage {
-                inner: canvas,
+                inner: pad_to_box(&scaled.inner, box_w, box_h, paste_x, paste_y, bg),
                 metadata: self.metadata.clone(),
             });
         }
 
         Ok(scaled)
+    }
+}
+
+/// Places `img` at (`x`, `y`) on a `box_w`×`box_h` canvas filled with `bg`,
+/// keeping the pixel type (bit depth and channel layout) of `img`.
+/// Grayscale canvases use the Rec.601 luma of `bg`.
+fn pad_to_box(
+    img: &DynamicImage,
+    box_w: u32,
+    box_h: u32,
+    x: u32,
+    y: u32,
+    bg: BgColor,
+) -> DynamicImage {
+    use image::imageops::replace;
+    use image::{ImageBuffer, Luma, LumaA, Rgb, Rgba};
+
+    let luma = ((299 * bg.r as u32 + 587 * bg.g as u32 + 114 * bg.b as u32 + 500) / 1000) as u8;
+    let w16 = |v: u8| v as u16 * 257;
+    let wf = |v: u8| v as f32 / 255.0;
+
+    macro_rules! pad {
+        ($src:expr, $px:expr, $variant:ident) => {{
+            let mut canvas = ImageBuffer::from_pixel(box_w, box_h, $px);
+            replace(&mut canvas, $src, x as i64, y as i64);
+            DynamicImage::$variant(canvas)
+        }};
+    }
+
+    match img {
+        DynamicImage::ImageLuma8(i) => pad!(i, Luma([luma]), ImageLuma8),
+        DynamicImage::ImageLumaA8(i) => pad!(i, LumaA([luma, bg.a]), ImageLumaA8),
+        DynamicImage::ImageRgb8(i) => pad!(i, Rgb([bg.r, bg.g, bg.b]), ImageRgb8),
+        DynamicImage::ImageRgba8(i) => pad!(i, Rgba([bg.r, bg.g, bg.b, bg.a]), ImageRgba8),
+        DynamicImage::ImageLuma16(i) => pad!(i, Luma([w16(luma)]), ImageLuma16),
+        DynamicImage::ImageLumaA16(i) => pad!(i, LumaA([w16(luma), w16(bg.a)]), ImageLumaA16),
+        DynamicImage::ImageRgb16(i) => pad!(i, Rgb([w16(bg.r), w16(bg.g), w16(bg.b)]), ImageRgb16),
+        DynamicImage::ImageRgba16(i) => pad!(
+            i,
+            Rgba([w16(bg.r), w16(bg.g), w16(bg.b), w16(bg.a)]),
+            ImageRgba16
+        ),
+        DynamicImage::ImageRgb32F(i) => pad!(i, Rgb([wf(bg.r), wf(bg.g), wf(bg.b)]), ImageRgb32F),
+        DynamicImage::ImageRgba32F(i) => pad!(
+            i,
+            Rgba([wf(bg.r), wf(bg.g), wf(bg.b), wf(bg.a)]),
+            ImageRgba32F
+        ),
+        other => pad!(
+            &other.to_rgba8(),
+            Rgba([bg.r, bg.g, bg.b, bg.a]),
+            ImageRgba8
+        ),
     }
 }

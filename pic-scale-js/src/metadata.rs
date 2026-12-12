@@ -90,28 +90,90 @@ pub fn read_orientation(bytes: &[u8]) -> Orientation {
         .unwrap_or_default()
 }
 
+const EXIF_APP1_PREFIX: &[u8] = b"Exif\0\0";
+
+/// Returns the raw TIFF stream of an EXIF block, dropping the JPEG APP1
+/// `Exif\0\0` prefix if present. HEIF/AVIF `Exif` items and JXL `Exif` boxes
+/// expect the TIFF header (`II*\0` / `MM\0*`) at the start of the payload.
+pub fn exif_tiff(exif: &[u8]) -> &[u8] {
+    exif.strip_prefix(EXIF_APP1_PREFIX).unwrap_or(exif)
+}
+
+/// Rewrites the IFD0 Orientation tag (0x0112) of an EXIF block to `1`, in place.
+/// Accepts the block with or without the `Exif\0\0` prefix. Malformed or
+/// orientation-less blocks are left untouched.
+pub fn reset_exif_orientation(exif: &mut [u8]) {
+    fn run(tiff: &mut [u8]) -> Option<()> {
+        let big_endian = match tiff.get(..4)? {
+            [b'M', b'M', 0, 42] => true,
+            [b'I', b'I', 42, 0] => false,
+            _ => return None,
+        };
+        let rd16 = |b: &[u8], at: usize| -> Option<u16> {
+            let s: [u8; 2] = b.get(at..at.checked_add(2)?)?.try_into().ok()?;
+            Some(if big_endian {
+                u16::from_be_bytes(s)
+            } else {
+                u16::from_le_bytes(s)
+            })
+        };
+        let rd32 = |b: &[u8], at: usize| -> Option<u32> {
+            let s: [u8; 4] = b.get(at..at.checked_add(4)?)?.try_into().ok()?;
+            Some(if big_endian {
+                u32::from_be_bytes(s)
+            } else {
+                u32::from_le_bytes(s)
+            })
+        };
+        let ifd0 = rd32(tiff, 4)? as usize;
+        let count = rd16(tiff, ifd0)? as usize;
+        for i in 0..count {
+            let entry = ifd0.checked_add(2)?.checked_add(i.checked_mul(12)?)?;
+            if rd16(tiff, entry)? != 0x0112 {
+                continue;
+            }
+            // SHORT, count 1: the value lives in the first 2 bytes of the offset field.
+            if rd16(tiff, entry + 2)? != 3 || rd32(tiff, entry + 4)? != 1 {
+                return None;
+            }
+            let one = if big_endian {
+                1u16.to_be_bytes()
+            } else {
+                1u16.to_le_bytes()
+            };
+            tiff.get_mut(entry + 8..entry + 10)?.copy_from_slice(&one);
+            return Some(());
+        }
+        None
+    }
+    let tiff = if exif.starts_with(EXIF_APP1_PREFIX) {
+        &mut exif[EXIF_APP1_PREFIX.len()..]
+    } else {
+        exif
+    };
+    let _ = run(tiff);
+}
+
 /// Which metadata to carry from source to destination.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct MetadataOptions {
     /// Copy ICC color profile. Default `true`.
     pub icc: bool,
-    /// Copy EXIF block (excluding orientation tag which is reset to 1).
+    /// Copy EXIF block (its orientation tag is reset to 1 once the
+    /// orientation has been applied to the pixels).
     pub exif: bool,
     /// Copy XMP block.
     pub xmp: bool,
-    /// Auto-rotate based on EXIF orientation before resizing.  Default `true`.
-    pub auto_orient: bool,
 }
 
 impl MetadataOptions {
-    /// Carry everything — ICC, EXIF (orientation reset), XMP, auto-rotate.
+    /// Carry everything — ICC, EXIF, XMP.
     #[allow(unused)]
     pub fn all() -> Self {
         MetadataOptions {
             icc: true,
             exif: true,
             xmp: true,
-            auto_orient: true,
         }
     }
 

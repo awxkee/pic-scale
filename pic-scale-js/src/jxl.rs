@@ -34,7 +34,9 @@ use jixel::{
     encode_image_gray_alpha, encode_image_gray_alpha_12bit, encode_image_with_alpha,
     encode_image_with_alpha_12bit, encode_image_with_alpha_f32,
 };
-use jxl::api::{ExtraChannel, JxlColorType, JxlDataFormat};
+use jxl::api::{
+    ExtraChannel, JxlColorEncoding, JxlColorProfile, JxlColorType, JxlDataFormat, JxlPrimaries,
+};
 
 pub(crate) fn is_jxl(bytes: &[u8]) -> bool {
     if bytes.len() < 2 {
@@ -46,7 +48,43 @@ pub(crate) fn is_jxl(bytes: &[u8]) -> bool {
     bytes.len() >= 12 && &bytes[4..8] == b"JXL " && &bytes[8..12] == b"\x0D\x0A\x87\x0A"
 }
 
-pub(crate) fn decode_jxl(bytes: &[u8]) -> Result<DynamicImage, PicError> {
+/// ICC profile describing the pixels the decoder hands out, or `None` for sRGB.
+///
+/// This is the decoder's *output* profile, not the embedded one: XYB (lossy)
+/// images whose embedded profile is an ICC blob are decoded to sRGB, because
+/// the decoder has no CMS, so copying the embedded ICC would mislabel them.
+/// `expand_gray_to_rgb` is set when grayscale samples are widened to RGB, in
+/// which case a grayscale encoding is rewritten as the RGB one it implies.
+fn output_icc(
+    profile: &JxlColorProfile,
+    is_gray: bool,
+    expand_gray_to_rgb: bool,
+) -> Option<Vec<u8>> {
+    let profile = match profile {
+        JxlColorProfile::Simple(JxlColorEncoding::GrayscaleColorSpace {
+            white_point,
+            transfer_function,
+            rendering_intent,
+        }) if expand_gray_to_rgb => JxlColorProfile::Simple(JxlColorEncoding::RgbColorSpace {
+            white_point: white_point.clone(),
+            primaries: JxlPrimaries::SRGB,
+            transfer_function: transfer_function.clone(),
+            rendering_intent: *rendering_intent,
+        }),
+        // A grayscale ICC cannot describe the widened RGB samples.
+        JxlColorProfile::Icc(_) if expand_gray_to_rgb => return None,
+        other => other.clone(),
+    };
+    let srgb = JxlColorProfile::Simple(JxlColorEncoding::srgb(is_gray && !expand_gray_to_rgb));
+    if profile.same_color_encoding(&srgb) {
+        return None;
+    }
+    profile.try_as_icc().map(|icc| icc.into_owned())
+}
+
+/// Decodes a JPEG XL image. Returns the pixels and the ICC profile they are in
+/// (`None` when they are sRGB).
+pub(crate) fn decode_jxl(bytes: &[u8]) -> Result<(DynamicImage, Option<Vec<u8>>), PicError> {
     use jxl::api::{
         Endianness, Event, JxlDecoder, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat,
     };
@@ -100,6 +138,9 @@ pub(crate) fn decode_jxl(bytes: &[u8]) -> Result<DynamicImage, PicError> {
             extra_channel_format: vec![None; info.extra_channels.len()],
         })
         .map_err(map_err)?;
+    let icc = decoder
+        .output_color_profile()
+        .and_then(|profile| output_icc(profile, is_gray, is_gray && bits > 16));
     if !matches!(
         decoder.process(&mut input, None, None).map_err(map_err)?,
         Event::FrameHeader
@@ -195,7 +236,7 @@ pub(crate) fn decode_jxl(bytes: &[u8]) -> Result<DynamicImage, PicError> {
         }
     };
 
-    Ok(image)
+    Ok((image, icc))
 }
 
 pub(crate) fn encode_jxl(
@@ -214,6 +255,9 @@ pub(crate) fn encode_jxl(
         && !matches!(img, DynamicImage::ImageRgba32F(_))
     {
         let mut meta = FlMeta::default();
+        if let Some(icc) = icc {
+            meta.icc = Some(icc.to_vec());
+        }
         if let Some(exif) = exif {
             meta.exif = Some(exif.to_vec());
         }
