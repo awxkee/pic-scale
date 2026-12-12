@@ -28,22 +28,10 @@
  */
 
 use crate::math::mla;
-use num_traits::{AsPrimitive, MulAdd, Signed};
-use std::ops::{Add, Mul, Neg, Sub};
+use crate::math::sample::ResamplingSample;
+use num_traits::AsPrimitive;
 
-pub(crate) fn quadric<
-    V: Copy
-        + Mul<Output = V>
-        + Signed
-        + Sub<Output = V>
-        + 'static
-        + PartialOrd
-        + Add<V, Output = V>
-        + MulAdd<V, Output = V>
-        + Neg<Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn quadric<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {

@@ -29,8 +29,8 @@
 use crate::filter_weights::FilterWeights;
 use std::arch::aarch64::*;
 
-#[inline]
-unsafe fn ld1(src: &[u8]) -> uint8x16_t {
+#[inline(always)]
+fn ld1(src: &[u8]) -> uint8x16_t {
     unsafe {
         vreinterpretq_u8_u16(vld1q_lane_u16::<0>(
             src.as_ptr() as *const u16,
@@ -39,8 +39,8 @@ unsafe fn ld1(src: &[u8]) -> uint8x16_t {
     }
 }
 
-#[inline]
-unsafe fn ld2(src: &[u8]) -> uint8x16_t {
+#[inline(always)]
+fn ld2(src: &[u8]) -> uint8x16_t {
     unsafe {
         vreinterpretq_u8_u32(vld1q_lane_u32::<0>(
             src.as_ptr() as *const u32,
@@ -49,8 +49,8 @@ unsafe fn ld2(src: &[u8]) -> uint8x16_t {
     }
 }
 
-#[inline]
-unsafe fn ld4(src: &[u8]) -> uint8x16_t {
+#[inline(always)]
+fn ld4(src: &[u8]) -> uint8x16_t {
     unsafe { vcombine_u8(vld1_u8(src.as_ptr()), vdup_n_u8(0)) }
 }
 

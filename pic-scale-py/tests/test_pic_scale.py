@@ -69,6 +69,8 @@ def test_output_size(mode, src, dst):
     Resampling.CATMULL_ROM,
     Resampling.LANCZOS2,
     Resampling.LANCZOS4,
+    Resampling.MKS2013,
+    Resampling.MKS2021,
 ])
 def test_filters_run(f):
     img = noise("RGB", 128, 128)

@@ -27,28 +27,12 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-use crate::math::consts::ConstSqrt2;
 use crate::math::mla;
-use num_traits::{AsPrimitive, MulAdd};
-use std::ops::{Add, Div, Mul, Neg, Sub};
+use crate::math::sample::ResamplingSample;
+use num_traits::AsPrimitive;
 
 #[inline]
-fn bc_spline<
-    V: Copy
-        + Add<Output = V>
-        + Mul<Output = V>
-        + Sub<Output = V>
-        + Div<Output = V>
-        + 'static
-        + PartialEq
-        + PartialOrd
-        + Neg<Output = V>
-        + MulAdd<Output = V>,
->(
-    d: V,
-    b: V,
-    c: V,
-) -> V
+fn bc_spline<V: ResamplingSample>(d: V, b: V, c: V) -> V
 where
     f32: AsPrimitive<V>,
 {
@@ -73,101 +57,35 @@ where
     0f32.as_()
 }
 
-pub(crate) fn hermite_spline<
-    V: Copy
-        + Add<Output = V>
-        + Mul<Output = V>
-        + Sub<Output = V>
-        + Div<Output = V>
-        + 'static
-        + PartialEq
-        + PartialOrd
-        + Neg<Output = V>
-        + MulAdd<Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn hermite_spline<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {
     bc_spline(x, 0f32.as_(), 0f32.as_())
 }
 
-pub(crate) fn b_spline<
-    V: Copy
-        + Add<Output = V>
-        + Mul<Output = V>
-        + Sub<Output = V>
-        + Div<Output = V>
-        + 'static
-        + PartialEq
-        + PartialOrd
-        + Neg<Output = V>
-        + MulAdd<Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn b_spline<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {
     bc_spline(x, 1f32.as_(), 0f32.as_())
 }
 
-pub(crate) fn mitchell_netravalli<
-    V: Copy
-        + Add<Output = V>
-        + Mul<Output = V>
-        + Sub<Output = V>
-        + Div<Output = V>
-        + 'static
-        + PartialEq
-        + PartialOrd
-        + Neg<Output = V>
-        + MulAdd<Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn mitchell_netravalli<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {
     bc_spline(x, 1f32.as_() / 3f32.as_(), 1f32.as_() / 3f32.as_())
 }
 
-pub(crate) fn catmull_rom<
-    V: Copy
-        + Add<Output = V>
-        + Mul<Output = V>
-        + Sub<Output = V>
-        + Div<Output = V>
-        + 'static
-        + PartialEq
-        + PartialOrd
-        + Neg<Output = V>
-        + MulAdd<Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn catmull_rom<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {
     bc_spline(x, 0f32.as_(), 0.5f32.as_())
 }
 
-pub(crate) fn robidoux<
-    V: Copy
-        + Add<Output = V>
-        + Mul<Output = V>
-        + Sub<Output = V>
-        + Div<Output = V>
-        + 'static
-        + PartialEq
-        + PartialOrd
-        + Neg<Output = V>
-        + ConstSqrt2
-        + MulAdd<Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn robidoux<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {
@@ -178,21 +96,7 @@ where
     )
 }
 
-pub(crate) fn robidoux_sharp<
-    V: Copy
-        + Add<Output = V>
-        + Mul<Output = V>
-        + Sub<Output = V>
-        + Div<Output = V>
-        + 'static
-        + PartialEq
-        + PartialOrd
-        + Neg<Output = V>
-        + ConstSqrt2
-        + MulAdd<Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn robidoux_sharp<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {

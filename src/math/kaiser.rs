@@ -28,8 +28,8 @@
  */
 
 use crate::math::mla;
-use num_traits::{AsPrimitive, Float, MulAdd};
-use std::ops::{AddAssign, Div, Mul, MulAssign, Sub};
+use crate::math::sample::ResamplingSample;
+use num_traits::AsPrimitive;
 
 pub(crate) trait BesselI0 {
     fn bessel_i0(self) -> Self;
@@ -49,21 +49,7 @@ impl BesselI0 for f64 {
     }
 }
 
-pub(crate) fn kaiser<
-    V: Copy
-        + Mul<Output = V>
-        + Div<Output = V>
-        + MulAssign
-        + AddAssign
-        + 'static
-        + PartialOrd
-        + Sub<Output = V>
-        + Float
-        + BesselI0
-        + MulAdd<Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn kaiser<V: ResamplingSample>(x: V) -> V
 where
     f64: AsPrimitive<V>,
     f32: AsPrimitive<V>,

@@ -81,6 +81,8 @@ const png    = small2.toBufferSync('png')
 | `catmull_rom` | Sharper than Mitchell                           |
 | `gaussian`    |                                                 |
 | `hann`        |                                                 |
+| `mks2013`     | Magic Kernel Sharp 2013 |
+| `mks2021`     | Magic Kernel Sharp 2021 |
 
 ### Metadata
 

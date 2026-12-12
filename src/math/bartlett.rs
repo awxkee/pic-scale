@@ -27,24 +27,11 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-use crate::math::consts::ConstPI;
 use crate::math::mla;
-use crate::math::sinc::Trigonometry;
-use num_traits::{AsPrimitive, Float, MulAdd};
-use std::ops::{Add, Mul, Neg, Sub};
+use crate::math::sample::ResamplingSample;
+use num_traits::AsPrimitive;
 
-pub(crate) fn bartlett<
-    V: Copy
-        + Sub<Output = V>
-        + Mul<Output = V>
-        + 'static
-        + PartialOrd
-        + MulAdd<V, Output = V>
-        + Add<V, Output = V>
-        + Neg<Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn bartlett<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {
@@ -54,19 +41,7 @@ where
     mla(-2f32.as_(), x, 2f32.as_())
 }
 
-pub(crate) fn bartlett_hann<
-    V: Copy
-        + Sub<Output = V>
-        + Mul<Output = V>
-        + Float
-        + ConstPI
-        + 'static
-        + Trigonometry
-        + Add<V, Output = V>
-        + MulAdd<V, Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn bartlett_hann<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {

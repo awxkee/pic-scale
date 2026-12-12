@@ -85,6 +85,8 @@ pub fn parse_filter(name: &str) -> Result<ResamplingFunction> {
         "catmull_rom" | "catmullrom" => Ok(ResamplingFunction::CatmullRom),
         "gaussian" => Ok(ResamplingFunction::Gaussian),
         "hann" => Ok(ResamplingFunction::Hann),
+        "mks2013" | "magic_kernel_sharp_2013" => Ok(ResamplingFunction::MagicKernelSharp2013),
+        "mks2021" | "magic_kernel_sharp_2021" => Ok(ResamplingFunction::MagicKernelSharp2021),
         other => Err(PicError::Format(format!("Unknown filter '{other}'"))),
     }
 }
@@ -169,9 +171,13 @@ fn is_heic(bytes: &[u8]) -> bool {
     )
 }
 
-/// Forwards to the wrapped decoder and records its ICC profile right after
-/// `prepare_image`: per-image metadata (TIFF) is only valid between preparing
-/// and reading the image, and `DynamicImage::from_decoder` does both.
+/// Forwards to the wrapped decoder, adding what `ImageReader::decode` would do
+/// around `prepare_image` and `DynamicImage::from_decoder` does not:
+/// - reserves the output buffer against the default [`image::Limits`]
+///   (512 MiB), so a small file declaring huge dimensions fails with a limits
+///   error instead of allocating the buffer;
+/// - records the ICC profile, which some decoders only report between
+///   preparing and reading the image.
 struct IccCapture<'a, D> {
     inner: D,
     icc: &'a mut Option<Vec<u8>>,
@@ -189,6 +195,7 @@ impl<D: ImageDecoder> ImageDecoder for IccCapture<'_, D> {
     }
     fn prepare_image(&mut self) -> ImageResult<DecoderPreparedImage> {
         let prepared = self.inner.prepare_image()?;
+        image::Limits::default().reserve(prepared.total_bytes())?;
         // A missing, unsupported or malformed profile must not fail the decode.
         *self.icc = self.inner.icc_profile().ok().flatten();
         Ok(prepared)
@@ -644,15 +651,65 @@ impl CoreImage {
 }
 
 fn encode_image_crate(img: &DynamicImage, fmt: ImageFormat, quality: u8) -> Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    let mut cursor = Cursor::new(&mut buf);
     if fmt == ImageFormat::Jpeg {
-        use image::codecs::jpeg::JpegEncoder;
-        let encoder = JpegEncoder::new_with_quality(&mut cursor, quality);
-        img.write_with_encoder(encoder)?;
-    } else {
-        img.write_to(&mut cursor, fmt)?;
+        return encode_jpeg(img, quality);
     }
+    let mut buf = Vec::new();
+    img.write_to(&mut Cursor::new(&mut buf), fmt)?;
+    Ok(buf)
+}
+
+/// Baseline JPEG via jhm17 with rate-distortion optimized (trellis)
+/// quantization and optimized Huffman tables.
+///
+/// JPEG is 8-bit and has no alpha: grayscale images (with or without alpha)
+/// are encoded as one-component luma, everything else as YCbCr. Alpha is
+/// dropped and deeper samples are reduced to 8 bits. Metadata is injected
+/// afterwards by [`inject`].
+fn encode_jpeg(img: &DynamicImage, quality: u8) -> Result<Vec<u8>> {
+    use jhm17::{ColorType, Encoder, RdoOptions};
+
+    let too_large = || {
+        PicError::Format(format!(
+            "JPEG supports at most 65535x65535 pixels, got {}x{}",
+            img.width(),
+            img.height()
+        ))
+    };
+    let width = u16::try_from(img.width()).map_err(|_| too_large())?;
+    let height = u16::try_from(img.height()).map_err(|_| too_large())?;
+
+    let converted: Cow<'_, [u8]>;
+    let color_type = match img {
+        DynamicImage::ImageLuma8(i) => {
+            converted = Cow::Borrowed(i.as_raw());
+            ColorType::Luma
+        }
+        DynamicImage::ImageRgb8(i) => {
+            converted = Cow::Borrowed(i.as_raw());
+            ColorType::Rgb
+        }
+        DynamicImage::ImageRgba8(i) => {
+            converted = Cow::Borrowed(i.as_raw());
+            ColorType::Rgba
+        }
+        other if !other.color().has_color() => {
+            converted = Cow::Owned(other.to_luma8().into_raw());
+            ColorType::Luma
+        }
+        other => {
+            converted = Cow::Owned(other.to_rgb8().into_raw());
+            ColorType::Rgb
+        }
+    };
+
+    let mut buf = Vec::new();
+    let mut encoder = Encoder::new(&mut buf, quality);
+    encoder.set_optimized_huffman_tables(true);
+    encoder.set_rdo(Some(RdoOptions::default()));
+    encoder
+        .encode(&converted, width, height, color_type)
+        .map_err(|e| PicError::Format(format!("JPEG encoding failed: {e}")))?;
     Ok(buf)
 }
 

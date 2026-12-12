@@ -27,24 +27,11 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+use crate::math::sample::ResamplingSample;
 use num_traits::AsPrimitive;
-use std::ops::{Add, Div, Mul, MulAssign, Sub};
 
 #[inline]
-pub(crate) fn lagrange<
-    V: Copy
-        + PartialEq
-        + PartialOrd
-        + AsPrimitive<usize>
-        + Mul<Output = V>
-        + Add<Output = V>
-        + Sub<Output = V>
-        + Div<Output = V>
-        + MulAssign,
->(
-    x: V,
-    support: usize,
-) -> V
+pub(crate) fn lagrange<V: ResamplingSample>(x: V, support: usize) -> V
 where
     f32: AsPrimitive<V>,
     usize: AsPrimitive<V>,
@@ -63,19 +50,7 @@ where
     value
 }
 
-pub(crate) fn lagrange2<
-    V: Copy
-        + PartialEq
-        + PartialOrd
-        + AsPrimitive<usize>
-        + Mul<Output = V>
-        + Add<Output = V>
-        + Sub<Output = V>
-        + Div<Output = V>
-        + MulAssign,
->(
-    x: V,
-) -> V
+pub(crate) fn lagrange2<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
     usize: AsPrimitive<V>,
@@ -83,19 +58,7 @@ where
     lagrange(x, 2)
 }
 
-pub(crate) fn lagrange3<
-    V: Copy
-        + PartialEq
-        + PartialOrd
-        + AsPrimitive<usize>
-        + Mul<Output = V>
-        + Add<Output = V>
-        + Sub<Output = V>
-        + Div<Output = V>
-        + MulAssign,
->(
-    x: V,
-) -> V
+pub(crate) fn lagrange3<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
     usize: AsPrimitive<V>,

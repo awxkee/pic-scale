@@ -26,25 +26,11 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::math::consts::ConstPI;
 use crate::math::mla;
-use crate::math::sinc::Trigonometry;
-use num_traits::{AsPrimitive, Float, MulAdd, Signed};
-use std::ops::Add;
+use crate::math::sample::ResamplingSample;
+use num_traits::AsPrimitive;
 
-pub(crate) fn bohman<
-    V: Copy
-        + PartialEq
-        + ConstPI
-        + 'static
-        + Signed
-        + Float
-        + Trigonometry
-        + Add<V, Output = V>
-        + MulAdd<V, Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn bohman<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {

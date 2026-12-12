@@ -27,20 +27,12 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 #![allow(clippy::excessive_precision)]
-use crate::Jinc;
-use crate::math::consts::ConstPI;
-use crate::math::sinc::{Sinc, Trigonometry};
+use crate::math::sample::ResamplingSample;
 use crate::sinc::sinc;
-use num_traits::{AsPrimitive, Float};
-use std::ops::Div;
+use num_traits::AsPrimitive;
 
 #[inline]
-pub fn lanczos_jinc<
-    V: Copy + PartialEq + Div<Output = V> + 'static + Float + ConstPI + AsPrimitive<f64> + Jinc<V>,
->(
-    x: V,
-    a: V,
-) -> V
+pub fn lanczos_jinc<V: ResamplingSample>(x: V, a: V) -> V
 where
     f32: AsPrimitive<V>,
     f64: AsPrimitive<V>,
@@ -57,11 +49,7 @@ where
     0f32.as_()
 }
 
-pub(crate) fn lanczos3_jinc<
-    V: Copy + PartialEq + Div<Output = V> + 'static + Float + ConstPI + AsPrimitive<f64> + Jinc<V>,
->(
-    x: V,
-) -> V
+pub(crate) fn lanczos3_jinc<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
     f64: AsPrimitive<V>,
@@ -69,11 +57,7 @@ where
     lanczos_jinc(x, 3f32.as_())
 }
 
-pub(crate) fn lanczos2_jinc<
-    V: Copy + PartialEq + Div<Output = V> + 'static + Float + ConstPI + AsPrimitive<f64> + Jinc<V>,
->(
-    x: V,
-) -> V
+pub(crate) fn lanczos2_jinc<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
     f64: AsPrimitive<V>,
@@ -81,11 +65,7 @@ where
     lanczos_jinc(x, 2f32.as_())
 }
 
-pub(crate) fn lanczos4_jinc<
-    V: Copy + PartialEq + Div<Output = V> + 'static + Float + ConstPI + AsPrimitive<f64> + Jinc<V>,
->(
-    x: V,
-) -> V
+pub(crate) fn lanczos4_jinc<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
     f64: AsPrimitive<V>,
@@ -93,11 +73,7 @@ where
     lanczos_jinc(x, 4f32.as_())
 }
 
-pub(crate) fn lanczos5_jinc<
-    V: Copy + PartialEq + Div<Output = V> + 'static + Float + ConstPI + AsPrimitive<f64> + Jinc<V>,
->(
-    x: V,
-) -> V
+pub(crate) fn lanczos5_jinc<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
     f64: AsPrimitive<V>,
@@ -105,11 +81,7 @@ where
     lanczos_jinc(x, 5f32.as_())
 }
 
-pub(crate) fn lanczos6_jinc<
-    V: Copy + PartialEq + Div<Output = V> + 'static + Float + ConstPI + AsPrimitive<f64> + Jinc<V>,
->(
-    x: V,
-) -> V
+pub(crate) fn lanczos6_jinc<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
     f64: AsPrimitive<V>,
@@ -118,12 +90,7 @@ where
     lanczos_jinc(x, A.as_())
 }
 
-pub(crate) fn lanczos_sinc<
-    V: Copy + PartialEq + Div<Output = V> + 'static + Trigonometry + Float + ConstPI + Sinc,
->(
-    x: V,
-    a: V,
-) -> V
+pub(crate) fn lanczos_sinc<V: ResamplingSample>(x: V, a: V) -> V
 where
     f32: AsPrimitive<V>,
 {
@@ -134,11 +101,7 @@ where
     0f32.as_()
 }
 
-pub(crate) fn lanczos3<
-    V: Copy + PartialEq + Div<Output = V> + 'static + Float + Trigonometry + ConstPI + Sinc,
->(
-    x: V,
-) -> V
+pub(crate) fn lanczos3<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
     f64: AsPrimitive<V>,
@@ -146,44 +109,28 @@ where
     lanczos_sinc(x, 3f32.as_())
 }
 
-pub(crate) fn lanczos4<
-    V: Copy + PartialEq + Div<Output = V> + 'static + Trigonometry + Float + ConstPI + Sinc,
->(
-    x: V,
-) -> V
+pub(crate) fn lanczos4<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {
     lanczos_sinc(x, 4f32.as_())
 }
 
-pub(crate) fn lanczos5<
-    V: Copy + PartialEq + Div<Output = V> + 'static + Trigonometry + Float + ConstPI + Sinc,
->(
-    x: V,
-) -> V
+pub(crate) fn lanczos5<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {
     lanczos_sinc(x, 5f32.as_())
 }
 
-pub(crate) fn lanczos6<
-    V: Copy + PartialEq + Div<Output = V> + 'static + Trigonometry + Float + ConstPI + Sinc,
->(
-    x: V,
-) -> V
+pub(crate) fn lanczos6<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {
     lanczos_sinc(x, 6f32.as_())
 }
 
-pub(crate) fn lanczos2<
-    V: Copy + PartialEq + Div<Output = V> + 'static + Trigonometry + Float + ConstPI + Sinc,
->(
-    x: V,
-) -> V
+pub(crate) fn lanczos2<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {
@@ -202,7 +149,7 @@ mod tests {
         ("lanczos6_jinc", lanczos6_jinc),
     ];
 
-    /// `jinc(0) == 1`, so the centre tap must be 1 — not 0.
+    /// `jinc(0) == 1`, so the center tap must be 1 — not 0.
     #[test]
     fn centre_tap_is_unity() {
         for (name, kernel) in JINC {

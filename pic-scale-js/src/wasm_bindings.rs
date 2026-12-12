@@ -116,7 +116,7 @@ impl Image {
     /// filter            — resampling filter (default `"lanczos"`)
     ///                     one of: nearest, bilinear, bicubic, lanczos, lanczos2,
     ///                             lanczos4, box, hamming, mitchell, catmull_rom,
-    ///                             gaussian, hann
+    ///                             gaussian, hann, mks2013, mks2021
     /// mode              — resize mode (default `"fill"`):
     ///                     `"fill"` stretch · `"fit"` letterbox · `"cover"` crop centre
     ///                     `"fit_width"` · `"fit_height"`

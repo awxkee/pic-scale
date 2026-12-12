@@ -46,6 +46,8 @@ That's the entire API change from Pillow — swap `img.resize(...)` for
 | Catmull-Rom | `CATMULL_ROM` | Sharper than Mitchell |
 | Gaussian | `GAUSSIAN` | |
 | Hann | `HANN` | |
+| Magic Kernel Sharp 2013 | `MKS2013` | Sharp, little ringing |
+| Magic Kernel Sharp 2021 | `MKS2021` | Flatter passband, less aliasing |
 
 ## Supported Pillow modes
 

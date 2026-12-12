@@ -60,7 +60,7 @@ fn ps_err(e: impl std::fmt::Debug) -> PyErr {
 #[pyclass(eq, eq_int, from_py_object)]
 #[derive(Clone, Copy, PartialEq)]
 pub enum Resampling {
-    /// Nearest-neighbour — fastest, blocky.
+    /// Nearest-neighbor — fastest, blocky.
     NEAREST = 0,
     /// Lanczos / sinc (Pillow default for high quality). Window = 3.
     LANCZOS = 1,
@@ -84,6 +84,10 @@ pub enum Resampling {
     GAUSSIAN = 10,
     /// Hann window sinc.
     HANN = 11,
+    /// Magic Kernel Sharp 2013 (Costella) — sharp with little ringing.
+    MKS2013 = 12,
+    /// Magic Kernel Sharp 2021 (Costella) — flatter passband, less aliasing.
+    MKS2021 = 13,
 }
 
 impl Resampling {
@@ -101,6 +105,8 @@ impl Resampling {
             Resampling::LANCZOS4 => ResamplingFunction::Lanczos4,
             Resampling::GAUSSIAN => ResamplingFunction::Gaussian,
             Resampling::HANN => ResamplingFunction::Hann,
+            Resampling::MKS2013 => ResamplingFunction::MagicKernelSharp2013,
+            Resampling::MKS2021 => ResamplingFunction::MagicKernelSharp2021,
         }
     }
 }
