@@ -27,26 +27,13 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-use crate::math::consts::ConstPI;
 use crate::math::mla;
-use crate::math::sinc::{Sinc, Trigonometry};
+use crate::math::sample::ResamplingSample;
 use crate::sinc::sinc;
-use num_traits::{AsPrimitive, Float, MulAdd};
-use std::ops::{Add, Mul};
+use num_traits::AsPrimitive;
 
 #[inline(always)]
-pub(crate) fn blackman_window<
-    V: Copy
-        + ConstPI
-        + 'static
-        + Mul<Output = V>
-        + Float
-        + Trigonometry
-        + MulAdd<V, Output = V>
-        + Add<V, Output = V>,
->(
-    d: V,
-) -> V
+pub(crate) fn blackman_window<V: ResamplingSample>(d: V) -> V
 where
     f32: AsPrimitive<V>,
 {
@@ -57,19 +44,7 @@ where
     )
 }
 
-pub(crate) fn blackman<
-    V: Copy
-        + ConstPI
-        + 'static
-        + Mul<Output = V>
-        + Trigonometry
-        + Float
-        + Sinc
-        + MulAdd<V, Output = V>
-        + Add<V, Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn blackman<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {

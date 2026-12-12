@@ -42,7 +42,9 @@ mod jinc;
 pub mod kaiser;
 pub mod lagrange;
 pub mod lanczos;
+pub mod magic_kernel;
 pub mod quadric;
+mod sample;
 pub mod sinc;
 pub mod sphinx;
 pub mod spline_n;
@@ -51,4 +53,5 @@ pub mod welch;
 
 pub(crate) use consts::*;
 pub(crate) use jinc::*;
+pub(crate) use sample::ResamplingSample;
 pub(crate) use weights::WeightsGenerator;

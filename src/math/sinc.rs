@@ -27,8 +27,8 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+use crate::math::sample::ResamplingSample;
 use num_traits::AsPrimitive;
-use std::ops::Div;
 
 pub(crate) trait Trigonometry {
     fn f_cospi(self) -> Self;
@@ -83,7 +83,7 @@ impl Sinc for f64 {
 }
 
 #[inline]
-pub(crate) fn sinc<V: Copy + PartialEq + Div<Output = V> + 'static + Sinc + Trigonometry>(x: V) -> V
+pub(crate) fn sinc<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {

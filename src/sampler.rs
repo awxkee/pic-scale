@@ -28,6 +28,7 @@
  */
 #![allow(clippy::excessive_precision)]
 
+use crate::ResamplingSample;
 use crate::bartlett::{bartlett, bartlett_hann};
 use crate::bc_spline::{
     b_spline, catmull_rom, hermite_spline, mitchell_netravalli, robidoux, robidoux_sharp,
@@ -44,21 +45,17 @@ use crate::lanczos::{
     lanczos2, lanczos2_jinc, lanczos3, lanczos3_jinc, lanczos4, lanczos4_jinc, lanczos6,
     lanczos6_jinc,
 };
-use crate::math::gaussian::Exponential;
-use crate::math::kaiser::BesselI0;
 use crate::math::lanczos::{lanczos5, lanczos5_jinc};
-use crate::math::sinc::{Sinc, Trigonometry};
+use crate::math::magic_kernel::{magic_kernel_sharp_2013, magic_kernel_sharp_2021};
 use crate::quadric::quadric;
 use crate::sinc::sinc;
 use crate::sphinx::sphinx;
 use crate::spline_n::{spline16, spline36, spline64};
 use crate::welch::welch;
-use crate::{ConstPI, ConstSqrt2, Jinc};
-use num_traits::{AsPrimitive, Float, MulAdd, Signed};
-use std::ops::{AddAssign, MulAssign, Neg};
+use num_traits::AsPrimitive;
 
 #[inline(always)]
-pub(crate) fn box_weight<V: Copy + 'static>(_: V) -> V
+pub(crate) fn box_weight<V: ResamplingSample>(_: V) -> V
 where
     f32: AsPrimitive<V>,
 {
@@ -70,13 +67,23 @@ where
 pub enum ResamplingFunction {
     Bilinear,
     Nearest,
+    /// Keys cubic convolution with `a = -0.75`, the kernel OpenCV's
+    /// `INTER_CUBIC` uses. Upscaling matches OpenCV; when downscaling the kernel
+    /// is stretched to antialias, which OpenCV does not do.
     Cubic,
     #[default]
     MitchellNetravalli,
+    /// Catmull-Rom spline: Mitchell-Netravali with `B = 0, C = 0.5`, which is the
+    /// same curve as Keys cubic with `a = -0.5`, i.e. [`ResamplingFunction::Bicubic`].
     CatmullRom,
     Hermite,
+    /// Cubic B-spline (`B = 1, C = 0`). Smooth and never negative, so no ringing,
+    /// but blurry; it does not pass through the source samples.
     BSpline,
     Hann,
+    /// Keys cubic convolution with `a = -0.5`, Pillow's `BICUBIC`. The same curve
+    /// as [`ResamplingFunction::CatmullRom`]; for OpenCV's `a = -0.75` use
+    /// [`ResamplingFunction::Cubic`].
     Bicubic,
     Hamming,
     Hanning,
@@ -123,6 +130,13 @@ pub enum ResamplingFunction {
     EwaCatmullRom,
     /// This method replicates `INTER_AREA` behaviour from OpenCV
     Area,
+    /// Magic Kernel Sharp 2013 (John Costella): the quadratic B-spline
+    /// convolved with `[-1, 6, -1] / 4`. Support ±2.5.
+    MagicKernelSharp2013,
+    /// Magic Kernel Sharp 2021 (John Costella): the quadratic B-spline
+    /// convolved with `[-1, 6, -35, 204, -35, 6, -1] / 144`. Support ±4.5.
+    /// Flatter passband and less aliasing than the 2013 version.
+    MagicKernelSharp2021,
 }
 
 impl From<u32> for ResamplingFunction {
@@ -181,6 +195,8 @@ impl From<u32> for ResamplingFunction {
             50 => ResamplingFunction::Lanczos5Jinc,
             51 => ResamplingFunction::EwaCatmullRom,
             52 => ResamplingFunction::EwaMitchellNetravalli,
+            53 => ResamplingFunction::MagicKernelSharp2013,
+            54 => ResamplingFunction::MagicKernelSharp2021,
             _ => ResamplingFunction::Bilinear,
         }
     }
@@ -278,23 +294,7 @@ const JINC_R4: f32 = 4.2410628637960699f32;
 impl ResamplingFunction {
     pub(crate) fn get_resampling_filter<T>(&self) -> ResamplingFilter<T>
     where
-        T: Copy
-            + Neg
-            + Signed
-            + Float
-            + 'static
-            + ConstPI
-            + MulAssign<T>
-            + AddAssign<T>
-            + AsPrimitive<f64>
-            + AsPrimitive<usize>
-            + Jinc<T>
-            + ConstSqrt2
-            + Trigonometry
-            + Exponential
-            + Sinc
-            + BesselI0
-            + MulAdd<Output = T>,
+        T: ResamplingSample,
         f32: AsPrimitive<T>,
         f64: AsPrimitive<T>,
         usize: AsPrimitive<T>,
@@ -403,6 +403,12 @@ impl ResamplingFunction {
                 ResamplingFilter::new(mitchell_netravalli, 2f32, true)
             }
             ResamplingFunction::EwaCatmullRom => ResamplingFilter::new(catmull_rom, 2f32, true),
+            ResamplingFunction::MagicKernelSharp2013 => {
+                ResamplingFilter::new(magic_kernel_sharp_2013, 3f32, false)
+            }
+            ResamplingFunction::MagicKernelSharp2021 => {
+                ResamplingFilter::new(magic_kernel_sharp_2021, 5f32, false)
+            }
         }
     }
 }

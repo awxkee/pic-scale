@@ -90,14 +90,6 @@ where
     for<'a> ImageStoreMut<'a, T, N>: CheckStoreDensity,
     [T]: ToOwned<Owned = Vec<T>>,
 {
-    fn source_size(&self) -> ImageSize {
-        self.source_size
-    }
-
-    fn target_size(&self) -> ImageSize {
-        self.target_size
-    }
-
     fn resample(
         &self,
         store: &ImageStore<'_, T, N>,
@@ -191,11 +183,19 @@ where
         Ok(())
     }
 
+    fn alloc_scratch(&self) -> Vec<T> {
+        vec![T::default(); self.scratch_size()]
+    }
+
     fn scratch_size(&self) -> usize {
         self.kernel_scratch_size + 2 * self.ping_pong_size
     }
 
-    fn alloc_scratch(&self) -> Vec<T> {
-        vec![T::default(); self.scratch_size()]
+    fn target_size(&self) -> ImageSize {
+        self.target_size
+    }
+
+    fn source_size(&self) -> ImageSize {
+        self.source_size
     }
 }

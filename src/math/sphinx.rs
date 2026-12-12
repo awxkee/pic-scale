@@ -27,16 +27,11 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-use crate::math::consts::ConstPI;
 use crate::math::mla;
-use crate::math::sinc::Trigonometry;
-use num_traits::{AsPrimitive, Float, MulAdd, Signed};
+use crate::math::sample::ResamplingSample;
+use num_traits::AsPrimitive;
 
-pub(crate) fn sphinx<
-    V: Copy + ConstPI + Signed + Float + 'static + Trigonometry + MulAdd<V, Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn sphinx<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {
@@ -79,13 +74,13 @@ mod tests {
         }
     }
 
-    /// The kernel tends to 1 at the centre. The pre-fix version dropped the
+    /// The kernel tends to 1 at the center. The pre-fix version dropped the
     /// `pi` factors, so it diverged like 3*(pi-1)/x^2 instead.
     #[test]
     fn tends_to_one_at_the_centre() {
         assert_eq!(sphinx(0.0f64), 1.0);
         for x in [1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3] {
-            let w = sphinx(x);
+            let w = sphinx::<f64>(x);
             assert!((w - 1.0).abs() < 1e-5, "sphinx({x}) = {w}, expected ~1");
         }
     }
@@ -98,7 +93,7 @@ mod tests {
         for i in 1..=200_000 {
             // dense sweep through the series/direct crossover at |pi*x| = 0.1
             let x = i as f64 * 1e-5;
-            let w = sphinx(x);
+            let w = sphinx::<f64>(x);
             assert!(
                 (w - prev).abs() < 1e-4,
                 "jump of {} at x = {x} ({prev} -> {w})",
@@ -111,7 +106,7 @@ mod tests {
         // `pi` gave 6.4e6 at x = 1e-3, and the guard gave 0.640 at x = 1e-8.
         for e in 20..=120 {
             let x = 10f64.powf(-(e as f64) / 10.0); // 1e-2 down to 1e-12
-            let w = sphinx(x);
+            let w = sphinx::<f64>(x);
             assert!((w - 1.0).abs() < 1e-3, "sphinx({x}) = {w}, expected ~1");
         }
     }
@@ -128,7 +123,7 @@ mod tests {
     fn is_bounded_by_the_centre_tap() {
         for i in 0..=4000 {
             let x = i as f64 / 1000.0;
-            let w = sphinx(x);
+            let w = sphinx::<f64>(x);
             assert!(w <= 1.0 + 1e-12, "sphinx({x}) = {w} exceeds 1");
             assert!((w - sphinx(-x)).abs() < 1e-12, "not symmetric at {x}");
         }

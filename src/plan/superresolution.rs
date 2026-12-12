@@ -27,6 +27,7 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 use crate::{ImageSize, ResamplingFunction};
+use pxfm::{f_log2, f_pow};
 
 /// Compute the chain of intermediate sizes between `src` and `dst`.
 /// Returns only the intermediate sizes — the final `dst` is not included
@@ -50,13 +51,13 @@ pub(crate) fn plan_intermediate_sizes(
     // Number of steps needed per axis.
     let steps_w = if dst.width > src.width {
         let ratio = dst.width as f64 / src.width as f64;
-        (ratio.log2() / max_ratio.log2()).ceil() as usize
+        (f_log2(ratio) / f_log2(max_ratio)).ceil() as usize
     } else {
         0
     };
     let steps_h = if dst.height > src.height {
         let ratio = dst.height as f64 / src.height as f64;
-        (ratio.log2() / max_ratio.log2()).ceil() as usize
+        (f_log2(ratio) / f_log2(max_ratio)).ceil() as usize
     } else {
         0
     };
@@ -71,12 +72,12 @@ pub(crate) fn plan_intermediate_sizes(
     for i in 1..steps {
         let t = i as f64 / steps as f64;
         let w = if dst.width > src.width {
-            (src.width as f64 * (dst.width as f64 / src.width as f64).powf(t)).round() as usize
+            (src.width as f64 * f_pow(dst.width as f64 / src.width as f64, t)).round() as usize
         } else {
             dst.width
         };
         let h = if dst.height > src.height {
-            (src.height as f64 * (dst.height as f64 / src.height as f64).powf(t)).round() as usize
+            (src.height as f64 * f_pow(dst.height as f64 / src.height as f64, t)).round() as usize
         } else {
             dst.height
         };

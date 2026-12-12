@@ -27,14 +27,11 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 use crate::filter_weights::{FilterBounds, FilterWeights};
-use crate::math::gaussian::Exponential;
-use crate::math::kaiser::BesselI0;
-use crate::math::sinc::{Sinc, Trigonometry};
-use crate::math::{ConstPI, ConstSqrt2, Jinc};
+use crate::math::ResamplingSample;
 use crate::validation::try_vec;
 use crate::{PicScaleError, ResamplingFunction};
-use num_traits::{AsPrimitive, Float, MulAdd, Signed};
-use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub};
+use num_traits::{AsPrimitive, Float};
+use std::ops::{Add, AddAssign, Div, Mul, Sub};
 
 pub(crate) trait WeightsGenerator<R> {
     fn make_weights(
@@ -348,26 +345,7 @@ fn generate_weights<
     replay_phases: bool,
 ) -> Result<FilterWeights<T>, PicScaleError>
 where
-    T: Copy
-        + Neg
-        + Signed
-        + Float
-        + 'static
-        + ConstPI
-        + MulAssign<T>
-        + AddAssign<T>
-        + AsPrimitive<f64>
-        + AsPrimitive<usize>
-        + Jinc<T>
-        + ConstSqrt2
-        + Default
-        + AsPrimitive<i32>
-        + Trigonometry
-        + Exponential
-        + Sinc
-        + BesselI0
-        + MulAdd<Output = T>
-        + AsPrimitive<W>,
+    T: ResamplingSample + Default + AsPrimitive<i32> + AsPrimitive<W>,
     f32: AsPrimitive<T> + AsPrimitive<W>,
     f64: AsPrimitive<T>,
     i64: AsPrimitive<T>,
@@ -820,7 +798,7 @@ mod tests {
 
     // Filters going through the general (non-Box, non-Area) window, including
     // windowed and EWA ones and Bilinear at integer downscales.
-    static GENERAL_FILTERS: [ResamplingFunction; 10] = [
+    static GENERAL_FILTERS: [ResamplingFunction; 12] = [
         ResamplingFunction::Bilinear,
         ResamplingFunction::Cubic,
         ResamplingFunction::CatmullRom,
@@ -831,6 +809,8 @@ mod tests {
         ResamplingFunction::EwaLanczos3,
         ResamplingFunction::Ginseng,
         ResamplingFunction::HaasnSoft,
+        ResamplingFunction::MagicKernelSharp2013,
+        ResamplingFunction::MagicKernelSharp2021,
     ];
 
     fn dense_row(weights: &FilterWeights<f32>, row: usize, in_size: usize) -> Vec<f32> {
@@ -950,6 +930,8 @@ mod tests {
             Lagrange2,
             Lagrange3,
             EwaCatmullRom,
+            MagicKernelSharp2013,
+            MagicKernelSharp2021,
             Box,
             Area,
         ];

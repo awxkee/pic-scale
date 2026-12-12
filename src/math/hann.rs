@@ -27,17 +27,11 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-use crate::math::consts::ConstPI;
 use crate::math::mla;
-use crate::math::sinc::Trigonometry;
-use num_traits::{AsPrimitive, Float, MulAdd, Signed};
-use std::ops::{Add, Div, Mul};
+use crate::math::sample::ResamplingSample;
+use num_traits::AsPrimitive;
 
-pub(crate) fn hann<
-    V: Copy + ConstPI + Mul<Output = V> + Div<Output = V> + Signed + Float + 'static + Trigonometry,
->(
-    x: V,
-) -> V
+pub(crate) fn hann<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {
@@ -52,20 +46,7 @@ where
     r * size_scale
 }
 
-pub(crate) fn hamming<
-    V: Copy
-        + ConstPI
-        + Mul<Output = V>
-        + Div<Output = V>
-        + Signed
-        + Float
-        + Add<Output = V>
-        + 'static
-        + Trigonometry
-        + MulAdd<V, Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn hamming<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {
@@ -79,20 +60,7 @@ where
     }
 }
 
-pub(crate) fn hanning<
-    V: Copy
-        + ConstPI
-        + Mul<Output = V>
-        + Div<Output = V>
-        + Signed
-        + Float
-        + Add<Output = V>
-        + 'static
-        + Trigonometry
-        + MulAdd<V, Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn hanning<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {

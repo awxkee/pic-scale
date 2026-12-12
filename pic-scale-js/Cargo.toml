@@ -29,6 +29,7 @@ jixel = "0.5.16"
 hpvca = "0.2.4"
 hpvcd = "0.3.8"
 yuv = "0.8.22"
+jhm17 = "0.1.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 napi = { version = "3.17.0", features = ["napi4", "tokio_rt"], optional = true }

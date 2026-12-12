@@ -40,7 +40,7 @@ export interface ResizeOptions {
   /**
    * Resampling filter. Default `"lanczos"`.
    * One of: nearest, bilinear, bicubic, lanczos, lanczos2, lanczos4,
-   * box, hamming, mitchell, catmull_rom, gaussian, hann.
+   * box, hamming, mitchell, catmull_rom, gaussian, hann, mks2013, mks2021.
    */
   filter?: string
   /**

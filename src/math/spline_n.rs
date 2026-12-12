@@ -27,22 +27,10 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-use num_traits::{AsPrimitive, Float};
-use std::ops::{Add, Div, Mul, Sub};
+use crate::math::sample::ResamplingSample;
+use num_traits::AsPrimitive;
 
-pub(crate) fn spline16<
-    V: Copy
-        + Div<Output = V>
-        + Add<Output = V>
-        + Sub<Output = V>
-        + Mul<Output = V>
-        + 'static
-        + PartialOrd
-        + Float
-        + Div<Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn spline16<V: ResamplingSample>(x: V) -> V
 where
     f64: AsPrimitive<V>,
     f32: AsPrimitive<V>,
@@ -63,19 +51,7 @@ where
     }
 }
 
-pub(crate) fn spline36<
-    V: Copy
-        + Div<Output = V>
-        + Add<Output = V>
-        + Sub<Output = V>
-        + Mul<Output = V>
-        + 'static
-        + PartialOrd
-        + Float
-        + Div<Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn spline36<V: ResamplingSample>(x: V) -> V
 where
     f64: AsPrimitive<V>,
     f32: AsPrimitive<V>,
@@ -101,19 +77,7 @@ where
     }
 }
 
-pub(crate) fn spline64<
-    V: Copy
-        + Div<Output = V>
-        + Add<Output = V>
-        + Sub<Output = V>
-        + Mul<Output = V>
-        + 'static
-        + PartialOrd
-        + Float
-        + Div<Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn spline64<V: ResamplingSample>(x: V) -> V
 where
     f64: AsPrimitive<V>,
     f32: AsPrimitive<V>,

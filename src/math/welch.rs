@@ -28,21 +28,10 @@
  */
 
 use crate::math::mla;
-use num_traits::{AsPrimitive, MulAdd};
-use std::ops::{Add, Mul, Neg, Sub};
+use crate::math::sample::ResamplingSample;
+use num_traits::AsPrimitive;
 
-pub(crate) fn welch<
-    V: Copy
-        + PartialOrd
-        + Mul<Output = V>
-        + Sub<Output = V>
-        + 'static
-        + MulAdd<Output = V>
-        + Neg<Output = V>
-        + Add<V, Output = V>,
->(
-    x: V,
-) -> V
+pub(crate) fn welch<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {

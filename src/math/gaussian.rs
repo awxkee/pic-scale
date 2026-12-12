@@ -27,10 +27,9 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-use crate::math::consts::ConstPI;
-use num_traits::{AsPrimitive, Float};
+use crate::math::sample::ResamplingSample;
+use num_traits::AsPrimitive;
 use pxfm::f_expf;
-use std::ops::{Mul, Neg};
 
 pub(crate) trait Exponential {
     fn f_exp(self) -> Self;
@@ -49,11 +48,7 @@ impl Exponential for f64 {
     }
 }
 
-pub(crate) fn gaussian<
-    V: ConstPI + Copy + Neg<Output = V> + Mul<Output = V> + 'static + Float + Exponential,
->(
-    x: V,
-) -> V
+pub(crate) fn gaussian<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {

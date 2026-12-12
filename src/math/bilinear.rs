@@ -27,9 +27,10 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-use num_traits::{AsPrimitive, Signed};
+use crate::math::sample::ResamplingSample;
+use num_traits::AsPrimitive;
 
-pub(crate) fn bilinear<V: Copy + Signed + 'static + PartialOrd>(x: V) -> V
+pub(crate) fn bilinear<V: ResamplingSample>(x: V) -> V
 where
     f32: AsPrimitive<V>,
 {
