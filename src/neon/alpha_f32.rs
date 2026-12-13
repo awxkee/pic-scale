@@ -99,6 +99,21 @@ fn neon_unpremultiply_alpha_rgba_f32_row(in_place: &mut [f32]) {
         let pixel2 = unsafe { vld1q_f32(dst[8..].as_ptr().cast()) };
         let pixel3 = unsafe { vld1q_f32(dst[12..].as_ptr().cast()) };
 
+        // Pixels with alpha 1 and entirely zero pixels come back unchanged,
+        // so leave such blocks as they are.
+        let ones = vdupq_n_f32(1.);
+        let all_ones = vandq_u32(
+            vandq_u32(vceqq_f32(pixel0, ones), vceqq_f32(pixel1, ones)),
+            vandq_u32(vceqq_f32(pixel2, ones), vceqq_f32(pixel3, ones)),
+        );
+        let any_bits = vorrq_u32(
+            vorrq_u32(vreinterpretq_u32_f32(pixel0), vreinterpretq_u32_f32(pixel1)),
+            vorrq_u32(vreinterpretq_u32_f32(pixel2), vreinterpretq_u32_f32(pixel3)),
+        );
+        if vgetq_lane_u32::<3>(all_ones) != 0 || vmaxvq_u32(any_bits) == 0 {
+            continue;
+        }
+
         let a_values0 = vdupq_laneq_f32::<3>(pixel0);
         let a_values1 = vdupq_laneq_f32::<3>(pixel1);
         let a_values2 = vdupq_laneq_f32::<3>(pixel2);
@@ -158,4 +173,15 @@ fn neon_unpremultiply_alpha_rgba_f32_row(in_place: &mut [f32]) {
 
 pub(crate) fn neon_unpremultiply_alpha_rgba_f32(in_place: &mut [f32]) {
     unsafe { neon_unpremultiply_alpha_rgba_f32_row(in_place) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::neon_unpremultiply_alpha_rgba_f32;
+    use crate::alpha_handle_f32::check_unpremultiply_block_skip_f32;
+
+    #[test]
+    fn neon_unpremultiply_f32_skips_only_unchanged_blocks() {
+        check_unpremultiply_block_skip_f32(neon_unpremultiply_alpha_rgba_f32);
+    }
 }

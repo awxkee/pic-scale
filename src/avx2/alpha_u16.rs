@@ -314,11 +314,25 @@ fn avx_unpremultiply_alpha_rgba_u16_row_avx(in_place: &mut [u16], bit_depth: usi
     );
     let copy_alpha_mask = _mm256_set1_epi64x(i64::from_ne_bytes([0, 0, 0, 0, 0, 0, 255, 255]));
 
+    let highest_alpha = _mm256_set1_epi64x(((max_colors as u64) << 48) as i64);
+    let above_max = _mm256_set1_epi16(!(max_colors as u16) as i16);
+
     let mut rem = in_place;
 
     for dst in rem.as_chunks_mut::<32>().0.iter_mut() {
         let rgba0 = unsafe { _mm256_loadu_si256(dst.as_ptr().cast()) };
         let rgba1 = unsafe { _mm256_loadu_si256(dst[16..].as_ptr().cast()) };
+
+        // Pixels with the highest alpha and colors within the bit depth, and entirely
+        // zero pixels, come back unchanged, so leave such blocks as they are.
+        let all = _mm256_and_si256(rgba0, rgba1);
+        let any = _mm256_or_si256(rgba0, rgba1);
+        if _mm256_testz_si256(any, any) != 0
+            || (_mm256_testc_si256(all, highest_alpha) != 0
+                && _mm256_testz_si256(any, above_max) != 0)
+        {
+            continue;
+        }
 
         let is_zero_alpha_mask0 = _mm256_cmpeq_epi16(
             _mm256_shuffle_epi8(rgba0, shuffle_alphas_mask),
@@ -478,6 +492,16 @@ fn avx_unpremultiply_alpha_rgba_u16_row_avx(in_place: &mut [u16], bit_depth: usi
 #[cfg(test)]
 mod tests {
     use super::avx_premultiply_alpha_rgba_u16;
+    use super::avx_unpremultiply_alpha_rgba_u16;
+    use crate::alpha_handle_u16::check_unpremultiply_block_skip_u16;
+
+    #[test]
+    fn avx2_unpremultiply_u16_skips_only_unchanged_blocks() {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            check_unpremultiply_block_skip_u16(avx_unpremultiply_alpha_rgba_u16);
+        }
+    }
+
     use crate::alpha_handle_u16::premultiply_alpha_rgba_row;
 
     #[test]

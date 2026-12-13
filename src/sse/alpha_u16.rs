@@ -128,6 +128,20 @@ impl DisassociateAlphaDefault {
             let row1 = _mm_loadu_si128(src_ptr.add(8).cast());
             let row2 = _mm_loadu_si128(src_ptr.add(16).cast());
             let row3 = _mm_loadu_si128(src_ptr.add(24).cast());
+
+            // Pixels with the highest alpha and colors within the bit depth, and entirely
+            // zero pixels, come back unchanged, so leave such blocks as they are.
+            let all = _mm_and_si128(_mm_and_si128(row0, row1), _mm_and_si128(row2, row3));
+            let any = _mm_or_si128(_mm_or_si128(row0, row1), _mm_or_si128(row2, row3));
+            let highest_alpha = _mm_set1_epi64x(((max_colors as u64) << 48) as i64);
+            let above_max = _mm_set1_epi16(!(max_colors as u16) as i16);
+            if _mm_testz_si128(any, any) != 0
+                || (_mm_testc_si128(all, highest_alpha) != 0
+                    && _mm_testz_si128(any, above_max) != 0)
+            {
+                return;
+            }
+
             let (rrrr, gggg, bbbb, aaaa) = sse_deinterleave_rgba_epi16(row0, row1, row2, row3);
 
             let is_zero_mask = _mm_cmpeq_epi16(aaaa, _mm_setzero_si128());
@@ -423,5 +437,18 @@ fn premultiply_alpha_sse_rgba_u16_row_impl(dst: &mut [u16], src: &[u16], bit_dep
         )
     } else {
         pma_sse41_rgba16_dispatch(dst, src, bit_depth, Sse41PremultiplyExecutorAny::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unpremultiply_alpha_sse_rgba_u16;
+    use crate::alpha_handle_u16::check_unpremultiply_block_skip_u16;
+
+    #[test]
+    fn sse_unpremultiply_u16_skips_only_unchanged_blocks() {
+        if std::arch::is_x86_feature_detected!("sse4.1") {
+            check_unpremultiply_block_skip_u16(unpremultiply_alpha_sse_rgba_u16);
+        }
     }
 }

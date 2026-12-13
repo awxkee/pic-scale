@@ -253,3 +253,66 @@ pub(crate) fn unpremultiply_alpha_gray_alpha_f32(
         unpremultiply_alpha_gray_alpha_impl_f32;
     _dispatcher(in_place, stride, width, height, pool);
 }
+
+/// Checks that a row kernel which skips unchanged blocks leaves opaque and zero pixels as
+/// they are in blocks it does process, and gives every other pixel what it gives in a row
+/// where no block can be skipped.
+#[cfg(test)]
+#[allow(dead_code)] // No kernel uses it without SIMD features.
+pub(crate) fn check_unpremultiply_block_skip_f32(kernel: fn(&mut [f32])) {
+    const FILLER: [f32; 4] = [0.125, 0.25, 0.375, 0.5];
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 40) as f32 / (1u64 << 24) as f32
+    };
+    for width in (0..=40).chain([255, 1021]) {
+        for run in [1usize, 3, 4, 5, 8, 9, 33, 100] {
+            let mut src = Vec::with_capacity(width * 4);
+            for x in 0..width {
+                match (x / run) % 4 {
+                    0 => src.extend_from_slice(&[next(), next(), next(), 1.]),
+                    2 if next() < 0.9 => src.extend_from_slice(&[0.; 4]),
+                    2 => src.extend_from_slice(&[next(), next(), next(), 0.]),
+                    _ => {
+                        let alpha = next().max(1. / 1024.);
+                        src.extend_from_slice(&[
+                            next() * alpha,
+                            next() * alpha,
+                            next() * alpha,
+                            alpha,
+                        ]);
+                    }
+                }
+            }
+            let unchanged = |px: &[f32; 4]| px[3] == 1. || px == &[0.; 4];
+            // The same row with every pixel that may be skipped replaced, so no block is.
+            let mut twin = src.clone();
+            for px in twin.as_chunks_mut::<4>().0 {
+                if unchanged(px) {
+                    *px = FILLER;
+                }
+            }
+            let mut actual = src.clone();
+            kernel(&mut actual);
+            kernel(&mut twin);
+            for (x, ((actual, src), twin)) in actual
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(src.as_chunks::<4>().0)
+                .zip(twin.as_chunks::<4>().0)
+                .enumerate()
+            {
+                let expected = if unchanged(src) { src } else { twin };
+                assert_eq!(
+                    actual.map(f32::to_bits),
+                    expected.map(f32::to_bits),
+                    "width={width}, run={run}, x={x}, src={src:?}"
+                );
+            }
+        }
+    }
+}
