@@ -325,10 +325,21 @@ impl DisassociateAlpha for NeonDisassociateAlpha {
 
         let v_max_colors_f = vdupq_n_f32(max_colors as f32);
         let v_max_test = vdupq_n_u16(max_colors as u16);
+        let above_max = !(max_colors as u64 * 0x0001_0001_0001_0001);
 
         for dst in rem.as_chunks_mut::<16>().0.iter_mut() {
             let pixel0 = unsafe { vld1q_u16(dst.as_ptr()) };
             let pixel1 = unsafe { vld1q_u16(dst[8..].as_ptr()) };
+
+            // Pixels with the highest alpha and colors within the bit depth, and entirely
+            // zero pixels, come back unchanged, so leave such blocks as they are.
+            let all = vreinterpretq_u64_u16(vandq_u16(pixel0, pixel1));
+            let any = vreinterpretq_u64_u16(vorrq_u16(pixel0, pixel1));
+            let all = vgetq_lane_u64::<0>(all) & vgetq_lane_u64::<1>(all);
+            let any = vgetq_lane_u64::<0>(any) | vgetq_lane_u64::<1>(any);
+            if any == 0 || ((all >> 48) == max_colors as u64 && any & above_max == 0) {
+                continue;
+            }
 
             let alpha0 = vreinterpretq_u16_u8(vqtbl1q_u8(vreinterpretq_u8_u16(pixel0), shuf_tbl));
             let alpha1 = vreinterpretq_u16_u8(vqtbl1q_u8(vreinterpretq_u8_u16(pixel1), shuf_tbl));
@@ -469,4 +480,15 @@ fn neon_unpremultiply_alpha_rgba_row_u16(in_place: &mut [u16], bit_depth: usize)
 
 pub(crate) fn neon_unpremultiply_alpha_rgba_u16(in_place: &mut [u16], bit_depth: usize) {
     neon_unpremultiply_alpha_rgba_row_u16(in_place, bit_depth);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::neon_unpremultiply_alpha_rgba_u16;
+    use crate::alpha_handle_u16::check_unpremultiply_block_skip_u16;
+
+    #[test]
+    fn neon_unpremultiply_u16_skips_only_unchanged_blocks() {
+        check_unpremultiply_block_skip_u16(neon_unpremultiply_alpha_rgba_u16);
+    }
 }

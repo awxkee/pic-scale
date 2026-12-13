@@ -53,6 +53,29 @@ fn avx_unpremultiply_alpha_rgba_f32_row_impl(in_place: &mut [f32]) {
         let rgba2 = unsafe { _mm256_loadu_ps(dst[16..].as_ptr().cast()) };
         let rgba3 = unsafe { _mm256_loadu_ps(dst[24..].as_ptr().cast()) };
 
+        // Pixels with alpha 1 and entirely zero pixels come back unchanged,
+        // so leave such blocks as they are.
+        let ones = _mm256_set1_ps(1.);
+        let all_ones = _mm256_and_ps(
+            _mm256_and_ps(
+                _mm256_cmp_ps::<_CMP_EQ_OQ>(rgba0, ones),
+                _mm256_cmp_ps::<_CMP_EQ_OQ>(rgba1, ones),
+            ),
+            _mm256_and_ps(
+                _mm256_cmp_ps::<_CMP_EQ_OQ>(rgba2, ones),
+                _mm256_cmp_ps::<_CMP_EQ_OQ>(rgba3, ones),
+            ),
+        );
+        let any_bits = _mm256_castps_si256(_mm256_or_ps(
+            _mm256_or_ps(rgba0, rgba1),
+            _mm256_or_ps(rgba2, rgba3),
+        ));
+        if _mm256_movemask_ps(all_ones) & 0x88 == 0x88
+            || _mm256_testz_si256(any_bits, any_bits) != 0
+        {
+            continue;
+        }
+
         let a01 = _mm256_shuffle_ps::<{ shuffle(3, 3, 3, 3) }>(rgba0, rgba0);
         let a23 = _mm256_shuffle_ps::<{ shuffle(3, 3, 3, 3) }>(rgba1, rgba1);
         let a45 = _mm256_shuffle_ps::<{ shuffle(3, 3, 3, 3) }>(rgba2, rgba2);
@@ -218,6 +241,19 @@ fn avx_premultiply_alpha_rgba_f32_row_impl(dst: &mut [f32], src: &[f32]) {
         new_px = _mm_blendv_ps(new_px, rgba, _mm256_castps256_ps128(copy_alpha_mask));
         unsafe {
             _mm_storeu_ps(dst.as_mut_ptr().cast(), new_px);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::avx_unpremultiply_alpha_rgba_f32;
+    use crate::alpha_handle_f32::check_unpremultiply_block_skip_f32;
+
+    #[test]
+    fn avx2_unpremultiply_f32_skips_only_unchanged_blocks() {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            check_unpremultiply_block_skip_f32(avx_unpremultiply_alpha_rgba_f32);
         }
     }
 }

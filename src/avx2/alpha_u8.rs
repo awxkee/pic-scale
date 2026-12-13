@@ -205,8 +205,17 @@ impl<const FMA: bool> Avx2DisassociateAlpha<FMA> {
     #[inline(always)]
     unsafe fn disassociate_row(&self, in_place: &mut [u8]) {
         let (chunks, rem) = in_place.as_chunks_mut::<32>();
+        let opaque = unsafe { _mm256_set1_epi32(0xff000000u32 as i32) };
         for dst in chunks {
-            unsafe { self.disassociate_chunk(dst) };
+            unsafe {
+                // Pixels with alpha 255 and entirely zero pixels come back unchanged,
+                // so leave such blocks as they are.
+                let rgba = _mm256_loadu_si256(dst.as_ptr().cast());
+                if _mm256_testc_si256(rgba, opaque) != 0 || _mm256_testz_si256(rgba, rgba) != 0 {
+                    continue;
+                }
+                self.disassociate_chunk(dst)
+            };
         }
 
         if !rem.is_empty() {
@@ -243,25 +252,33 @@ impl Avx2DisassociateAlphaFast {
             3, -1, -1, -1, 7, -1, -1, -1, 11, -1, -1, -1, 15, -1, -1, -1, 3, -1, -1, -1, 7, -1, -1,
             -1, 11, -1, -1, -1, 15, -1, -1, -1,
         );
+        let alpha_spread = _mm256_setr_epi8(
+            3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15, 3, 3, 3, 3, 7, 7, 7, 7, 11, 11,
+            11, 11, 15, 15, 15, 15,
+        );
 
         let rgba = unsafe { _mm256_loadu_si256(in_place.as_ptr().cast()) };
 
+        // Pixels with alpha 255 and entirely zero pixels come back unchanged,
+        // so leave such blocks as they are.
+        let opaque = _mm256_set1_epi32(0xff000000u32 as i32);
+        if _mm256_testc_si256(rgba, opaque) != 0 || _mm256_testz_si256(rgba, rgba) != 0 {
+            return;
+        }
+
         let alpha_u32 = _mm256_shuffle_epi8(rgba, alpha_mask);
-        let is_zero_mask = _mm256_cmpeq_epi32(alpha_u32, _mm256_setzero_si256());
         let alpha_f32 = _mm256_cvtepi32_ps(alpha_u32);
 
         // PreferSpeed deliberately keeps the unrefined reciprocal estimate.
-        let recip_f32 = _mm256_mul_ps(_mm256_set1_ps(65536.0), _mm256_rcp_ps(alpha_f32));
+        // Zero alpha gives a negative integer here, which the pack below turns into zero.
+        let recip_f32 = _mm256_mul_ps(_mm256_set1_ps(65280.0), _mm256_rcp_ps(alpha_f32));
         let recip_i32 = _mm256_cvtps_epi32(recip_f32);
 
-        let lo = _mm256_mullo_epi16(
-            _mm256_unpacklo_epi8(rgba, _mm256_setzero_si256()),
-            _mm256_set1_epi16(255),
-        );
-        let hi = _mm256_mullo_epi16(
-            _mm256_unpackhi_epi8(rgba, _mm256_setzero_si256()),
-            _mm256_set1_epi16(255),
-        );
+        // Colors are clamped to alpha, so `color * (65280 / alpha)` stays within 16 bits.
+        // This also saturates invalid colors at 255 and gives zero at zero alpha.
+        let clamped = _mm256_min_epu8(rgba, _mm256_shuffle_epi8(rgba, alpha_spread));
+        let lo = _mm256_unpacklo_epi8(clamped, _mm256_setzero_si256());
+        let hi = _mm256_unpackhi_epi8(clamped, _mm256_setzero_si256());
 
         let recip_packed = _mm256_packus_epi32(recip_i32, recip_i32);
         let shuf_lo = _mm256_setr_epi8(
@@ -276,17 +293,20 @@ impl Avx2DisassociateAlphaFast {
         let recip_lo_full = _mm256_shuffle_epi8(recip_packed, shuf_lo);
         let recip_hi_full = _mm256_shuffle_epi8(recip_packed, shuf_hi);
 
-        let res_lo = _mm256_mulhi_epu16(lo, recip_lo_full);
-        let res_hi = _mm256_mulhi_epu16(hi, recip_hi_full);
+        // Round to nearest, the saturating add covers the reciprocal estimate error.
+        let rounding = _mm256_set1_epi16(128);
+        let res_lo = _mm256_srli_epi16::<8>(_mm256_adds_epu16(
+            _mm256_mullo_epi16(lo, recip_lo_full),
+            rounding,
+        ));
+        let res_hi = _mm256_srli_epi16::<8>(_mm256_adds_epu16(
+            _mm256_mullo_epi16(hi, recip_hi_full),
+            rounding,
+        ));
 
         let mut packed = _mm256_packus_epi16(res_lo, res_hi);
 
-        packed = _mm256_blendv_epi8(packed, _mm256_setzero_si256(), is_zero_mask);
-        packed = _mm256_blendv_epi8(
-            packed,
-            rgba,
-            _mm256_set1_epi32(i32::from_ne_bytes([0, 0, 0, 255])),
-        );
+        packed = _mm256_blendv_epi8(packed, rgba, opaque);
 
         unsafe {
             _mm256_storeu_si256(in_place.as_mut_ptr().cast(), packed);
@@ -377,8 +397,8 @@ mod tests {
             {
                 assert_eq!(actual[3], input[3]);
                 for c in 0..3 {
-                    // Reciprocal estimation plus fixed-point truncation can lose two units.
-                    let tolerance = 2 * u8::from(strategy == WorkloadStrategy::PreferSpeed);
+                    // Reciprocal estimation plus fixed-point rounding can be off by one.
+                    let tolerance = u8::from(strategy == WorkloadStrategy::PreferSpeed);
                     assert!(
                         actual[c].abs_diff(expected[c]) <= tolerance,
                         "{strategy:?}, width={width}, input={input:?}, actual={actual:?}, expected={expected:?}",
@@ -413,7 +433,45 @@ mod tests {
     }
 
     #[test]
-    fn avx2_unpremultiply_speed_stays_within_two_of_scalar_reference() {
+    fn avx2_unpremultiply_quality_skips_only_unchanged_blocks() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let kernel = avx_unpremultiply_alpha_rgba(WorkloadStrategy::PreferQuality);
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 24) as u32
+        };
+        for width in (0..=70).chain([256, 1021]) {
+            for opaque_run in [1usize, 7, 8, 9, 40, 100] {
+                let mut src = Vec::with_capacity(width * 4);
+                for x in 0..width {
+                    // Opaque runs, zero alpha runs and other alpha.
+                    let alpha = match (x / opaque_run) % 4 {
+                        0 => 255,
+                        2 => 0,
+                        _ => next() as u8,
+                    };
+                    if alpha == 0 && next() % 8 != 0 {
+                        src.extend_from_slice(&[0, 0, 0, 0]);
+                        continue;
+                    }
+                    src.extend_from_slice(&[next() as u8, next() as u8, next() as u8, alpha]);
+                }
+                let mut expected = src.clone();
+                unpremultiply_alpha_rgba_row_impl(&mut expected);
+                let mut actual = src.clone();
+                kernel(&mut actual, WorkloadStrategy::PreferQuality);
+                assert_eq!(actual, expected, "width={width}, run={opaque_run}");
+            }
+        }
+    }
+
+    #[test]
+    fn avx2_unpremultiply_speed_stays_within_one_of_scalar_reference() {
         if std::arch::is_x86_feature_detected!("avx2") {
             check_unpremultiply(WorkloadStrategy::PreferSpeed, |row| {
                 avx_unpremultiply_alpha_rgba(WorkloadStrategy::PreferSpeed)(
@@ -421,6 +479,40 @@ mod tests {
                     WorkloadStrategy::PreferSpeed,
                 )
             });
+        }
+    }
+
+    #[test]
+    fn avx2_unpremultiply_speed_keeps_opaque_pixels_in_unskipped_blocks() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        // Fully opaque blocks are skipped, so opaque pixels must also come back unchanged
+        // from a block that is processed because of one translucent pixel.
+        let strategy = WorkloadStrategy::PreferSpeed;
+        for translucent_at in 0..8usize {
+            let mut src = Vec::new();
+            for color in u8::MIN..=u8::MAX {
+                let alpha = if color as usize % 8 == translucent_at {
+                    128
+                } else if color >= 128 {
+                    // Zero alpha next to a translucent pixel, the block is not skipped.
+                    0
+                } else {
+                    255
+                };
+                let rgb = [color, color.rotate_left(3), 255 - color].map(|c| c.min(alpha));
+                src.extend_from_slice(&[rgb[0], rgb[1], rgb[2], alpha]);
+            }
+            let mut actual = src.clone();
+            avx_unpremultiply_alpha_rgba(strategy)(&mut actual, strategy);
+            for (actual, src) in actual.as_chunks::<4>().0.iter().zip(src.as_chunks::<4>().0) {
+                if src[3] == 255 || src == &[0, 0, 0, 0] {
+                    assert_eq!(actual, src);
+                } else {
+                    assert_ne!(actual, src);
+                }
+            }
         }
     }
 

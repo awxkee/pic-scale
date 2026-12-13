@@ -57,6 +57,19 @@ fn sse_unpremultiply_alpha_rgba_f32_row_impl(in_place: &mut [f32]) {
             let rgba2 = _mm_loadu_ps(dst[8..].as_ptr());
             let rgba3 = _mm_loadu_ps(dst[12..].as_ptr());
 
+            // Pixels with alpha 1 and entirely zero pixels come back unchanged,
+            // so leave such blocks as they are.
+            let ones = _mm_set1_ps(1.);
+            let all_ones = _mm_and_ps(
+                _mm_and_ps(_mm_cmpeq_ps(rgba0, ones), _mm_cmpeq_ps(rgba1, ones)),
+                _mm_and_ps(_mm_cmpeq_ps(rgba2, ones), _mm_cmpeq_ps(rgba3, ones)),
+            );
+            let any_bits =
+                _mm_castps_si128(_mm_or_ps(_mm_or_ps(rgba0, rgba1), _mm_or_ps(rgba2, rgba3)));
+            if _mm_movemask_ps(all_ones) & 0x8 != 0 || _mm_testz_si128(any_bits, any_bits) != 0 {
+                continue;
+            }
+
             let (rrr, ggg, bbb, aaa) = sse_deinterleave_rgba_ps(rgba0, rgba1, rgba2, rgba3);
 
             let rrr = sse_unpremultiply_row_f32(rrr, aaa);
@@ -119,5 +132,18 @@ fn sse_premultiply_alpha_rgba_f32_row_impl(dst: &mut [f32], src: &[f32]) {
         src_rem = src_rem.as_chunks::<16>().1;
 
         premultiply_rgba_f32_row(rem, src_rem);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sse_unpremultiply_alpha_rgba_f32;
+    use crate::alpha_handle_f32::check_unpremultiply_block_skip_f32;
+
+    #[test]
+    fn sse_unpremultiply_f32_skips_only_unchanged_blocks() {
+        if std::arch::is_x86_feature_detected!("sse4.1") {
+            check_unpremultiply_block_skip_f32(sse_unpremultiply_alpha_rgba_f32);
+        }
     }
 }

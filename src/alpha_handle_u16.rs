@@ -371,3 +371,74 @@ pub(crate) fn unpremultiply_alpha_gray_alpha_u16(
         unpremultiply_alpha_gray_alpha_impl;
     _dispatcher(in_place, src_stride, width, height, bit_depth, pool);
 }
+
+/// Checks that a row kernel which skips unchanged blocks leaves opaque and zero pixels as
+/// they are in blocks it does process, and gives every other pixel what it gives in a row
+/// where no block can be skipped.
+#[cfg(test)]
+#[allow(dead_code)] // No kernel uses it without SIMD features.
+pub(crate) fn check_unpremultiply_block_skip_u16(kernel: fn(&mut [u16], usize)) {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 24) as u32
+    };
+    for bit_depth in [10usize, 12, 16] {
+        let max = ((1u32 << bit_depth) - 1) as u16;
+        let filler = [max / 8, max / 4, max / 3, max / 2];
+        for width in (0..=40).chain([255, 1021]) {
+            for run in [1usize, 3, 4, 5, 8, 9, 33, 100] {
+                let mut src = Vec::with_capacity(width * 4);
+                for x in 0..width {
+                    let mut color = |limit: u16| (next() % (limit as u32 + 1)) as u16;
+                    match (x / run) % 4 {
+                        0 => src.extend_from_slice(&[color(max), color(max), color(max), max]),
+                        2 if color(9) != 0 => src.extend_from_slice(&[0; 4]),
+                        2 => src.extend_from_slice(&[color(max), color(max), color(max), 0]),
+                        // Colors above the bit depth at the highest alpha are clamped.
+                        3 if bit_depth < 16 && color(9) == 0 => {
+                            src.extend_from_slice(&[u16::MAX, color(max), max + 1, max])
+                        }
+                        _ => {
+                            let alpha = color(max - 1).max(1);
+                            src.extend_from_slice(&[
+                                color(alpha),
+                                color(alpha),
+                                color(alpha),
+                                alpha,
+                            ]);
+                        }
+                    }
+                }
+                let unchanged =
+                    |px: &[u16; 4]| px == &[0; 4] || (px[3] == max && px.iter().all(|&c| c <= max));
+                // The same row with every pixel that may be skipped replaced, so no block is.
+                let mut twin = src.clone();
+                for px in twin.as_chunks_mut::<4>().0 {
+                    if unchanged(px) {
+                        *px = filler;
+                    }
+                }
+                let mut actual = src.clone();
+                kernel(&mut actual, bit_depth);
+                kernel(&mut twin, bit_depth);
+                for (x, ((actual, src), twin)) in actual
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(src.as_chunks::<4>().0)
+                    .zip(twin.as_chunks::<4>().0)
+                    .enumerate()
+                {
+                    let expected = if unchanged(src) { src } else { twin };
+                    assert_eq!(
+                        actual, expected,
+                        "bit_depth={bit_depth}, width={width}, run={run}, x={x}, src={src:?}"
+                    );
+                }
+            }
+        }
+    }
+}

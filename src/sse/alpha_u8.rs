@@ -263,6 +263,17 @@ impl<const FAST: bool> SseDisassociateAlpha<FAST> {
             let rgba1 = _mm_loadu_si128(src_ptr.add(16) as *const __m128i);
             let rgba2 = _mm_loadu_si128(src_ptr.add(32) as *const __m128i);
             let rgba3 = _mm_loadu_si128(src_ptr.add(48) as *const __m128i);
+
+            // Pixels with alpha 255 and entirely zero pixels come back unchanged,
+            // so leave such blocks as they are.
+            let all = _mm_and_si128(_mm_and_si128(rgba0, rgba1), _mm_and_si128(rgba2, rgba3));
+            let any = _mm_or_si128(_mm_or_si128(rgba0, rgba1), _mm_or_si128(rgba2, rgba3));
+            if _mm_testc_si128(all, _mm_set1_epi32(0xff000000u32 as i32)) != 0
+                || _mm_testz_si128(any, any) != 0
+            {
+                return;
+            }
+
             let (rrr, ggg, bbb, aaa) = sse_deinterleave_rgba(rgba0, rgba1, rgba2, rgba3);
 
             let rrr = sse_unpremultiply_row::<FAST>(rrr, aaa);
@@ -392,6 +403,44 @@ mod tests {
     fn sse_unpremultiply_speed_stays_within_one_of_scalar_reference() {
         if std::arch::is_x86_feature_detected!("sse4.1") {
             check_unpremultiply(WorkloadStrategy::PreferSpeed);
+        }
+    }
+
+    #[test]
+    fn sse_unpremultiply_keeps_opaque_pixels_in_unskipped_blocks() {
+        if !std::arch::is_x86_feature_detected!("sse4.1") {
+            return;
+        }
+        // Fully opaque blocks are skipped, so opaque pixels must also come back unchanged
+        // from a block that is processed because of one translucent pixel.
+        for strategy in [
+            WorkloadStrategy::PreferSpeed,
+            WorkloadStrategy::PreferQuality,
+        ] {
+            for translucent_at in 0..16usize {
+                let mut src = Vec::new();
+                for color in u8::MIN..=u8::MAX {
+                    let alpha = if color as usize % 16 == translucent_at {
+                        128
+                    } else if color >= 128 {
+                        // Zero alpha next to a translucent pixel, the block is not skipped.
+                        0
+                    } else {
+                        255
+                    };
+                    let rgb = [color, color.rotate_left(3), 255 - color].map(|c| c.min(alpha));
+                    src.extend_from_slice(&[rgb[0], rgb[1], rgb[2], alpha]);
+                }
+                let mut actual = src.clone();
+                sse_unpremultiply_alpha_rgba(&mut actual, strategy);
+                for (actual, src) in actual.as_chunks::<4>().0.iter().zip(src.as_chunks::<4>().0) {
+                    if src[3] == 255 || src == &[0, 0, 0, 0] {
+                        assert_eq!(actual, src, "{strategy:?}");
+                    } else {
+                        assert_ne!(actual, src, "{strategy:?}");
+                    }
+                }
+            }
         }
     }
 
