@@ -27,89 +27,140 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 use crate::WorkloadStrategy;
-use crate::alpha_handle_u8::{
-    premultiply_alpha_rgba_row_impl, unpremultiplication_table, unpremultiply_index,
+use crate::wasm32::utils::{
+    wasm_unpackhi_i8x16, wasm_unpacklo_i8x16, wasm_unzip_even_i8x16, wasm_unzip_odd_i8x16,
 };
-use crate::wasm32::transpose::{wasm_load_deinterleave_u8x4, wasm_store_interleave_u8x4};
-use crate::wasm32::utils::*;
 use std::arch::wasm32::*;
+
+/// The alpha of each pixel in all four of its bytes.
+#[inline(always)]
+fn spread_alpha(pixels: v128) -> v128 {
+    u8x16_swizzle(
+        pixels,
+        u8x16(3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15),
+    )
+}
+
+/// Divides by 255 with rounding to nearest.
+#[inline(always)]
+fn u16x8_div_by_255(v: v128) -> v128 {
+    let biased = u16x8_add(v, u16x8_splat(128));
+    u16x8_shr(u16x8_add(biased, u16x8_shr(biased, 8)), 8)
+}
+
+/// Premultiplies four RGBA pixels.
+#[inline(always)]
+fn premultiply_vec(pixels: v128) -> v128 {
+    // Alpha itself is scaled by 255, which leaves it as it is.
+    let alpha = v128_or(spread_alpha(pixels), u32x4_splat(0xff00_0000));
+    let lo = u16x8_div_by_255(u16x8_extmul_low_u8x16(pixels, alpha));
+    let hi = u16x8_div_by_255(u16x8_extmul_high_u8x16(pixels, alpha));
+    u8x16_narrow_i16x8(lo, hi)
+}
+
+/// Unpremultiplies one colour plane of 16 pixels.
+#[inline(always)]
+fn unpremultiply_plane(
+    color: v128,
+    half_alpha: (v128, v128),
+    reciprocals: &[v128; 4],
+    has_alpha: v128,
+) -> v128 {
+    let scale = u8x16_splat(255);
+    let lo = u16x8_add(u16x8_extmul_low_u8x16(color, scale), half_alpha.0);
+    let hi = u16x8_add(u16x8_extmul_high_u8x16(color, scale), half_alpha.1);
+
+    let q0 = f32x4_mul(
+        f32x4_convert_i32x4(u32x4_extend_low_u16x8(lo)),
+        reciprocals[0],
+    );
+    let q1 = f32x4_mul(
+        f32x4_convert_i32x4(u32x4_extend_high_u16x8(lo)),
+        reciprocals[1],
+    );
+    let q2 = f32x4_mul(
+        f32x4_convert_i32x4(u32x4_extend_low_u16x8(hi)),
+        reciprocals[2],
+    );
+    let q3 = f32x4_mul(
+        f32x4_convert_i32x4(u32x4_extend_high_u16x8(hi)),
+        reciprocals[3],
+    );
+
+    let packed = u8x16_narrow_i16x8(
+        i16x8_narrow_i32x4(i32x4_trunc_sat_f32x4(q0), i32x4_trunc_sat_f32x4(q1)),
+        i16x8_narrow_i32x4(i32x4_trunc_sat_f32x4(q2), i32x4_trunc_sat_f32x4(q3)),
+    );
+    v128_and(packed, has_alpha)
+}
+
+/// Unpremultiplies 16 RGBA pixels: `(v * 255 + a / 2) / a` saturated, zero for a zero alpha.
+#[inline(always)]
+fn unpremultiply_16(pixels: &mut [u8; 64]) {
+    unsafe {
+        let ptr = pixels.as_mut_ptr() as *mut v128;
+        let u0 = v128_load(ptr);
+        let u1 = v128_load(ptr.add(1));
+        let u2 = v128_load(ptr.add(2));
+        let u3 = v128_load(ptr.add(3));
+
+        // Even and odd bytes, twice.
+        let rb0 = wasm_unzip_even_i8x16(u0, u1);
+        let ga0 = wasm_unzip_odd_i8x16(u0, u1);
+        let rb1 = wasm_unzip_even_i8x16(u2, u3);
+        let ga1 = wasm_unzip_odd_i8x16(u2, u3);
+        let r = wasm_unzip_even_i8x16(rb0, rb1);
+        let b = wasm_unzip_odd_i8x16(rb0, rb1);
+        let g = wasm_unzip_even_i8x16(ga0, ga1);
+        let a = wasm_unzip_odd_i8x16(ga0, ga1);
+
+        // The numerator stays below 2^16 and its quotient by alpha is a multiple of
+        // 1 / a, so a reciprocal that is slightly too large makes the product truncate
+        // exactly: the excess outweighs the rounding and stays under one such step.
+        let one = f32x4_splat(1. + 1. / (1 << 18) as f32);
+        let a_lo = u16x8_extend_low_u8x16(a);
+        let a_hi = u16x8_extend_high_u8x16(a);
+        let reciprocals = [
+            f32x4_div(one, f32x4_convert_i32x4(u32x4_extend_low_u16x8(a_lo))),
+            f32x4_div(one, f32x4_convert_i32x4(u32x4_extend_high_u16x8(a_lo))),
+            f32x4_div(one, f32x4_convert_i32x4(u32x4_extend_low_u16x8(a_hi))),
+            f32x4_div(one, f32x4_convert_i32x4(u32x4_extend_high_u16x8(a_hi))),
+        ];
+        let half = u8x16_shr(a, 1);
+        let half_alpha = (u16x8_extend_low_u8x16(half), u16x8_extend_high_u8x16(half));
+        let has_alpha = i8x16_ne(a, i8x16_splat(0));
+
+        let r = unpremultiply_plane(r, half_alpha, &reciprocals, has_alpha);
+        let g = unpremultiply_plane(g, half_alpha, &reciprocals, has_alpha);
+        let b = unpremultiply_plane(b, half_alpha, &reciprocals, has_alpha);
+
+        let rb_lo = wasm_unpacklo_i8x16(r, b);
+        let rb_hi = wasm_unpackhi_i8x16(r, b);
+        let ga_lo = wasm_unpacklo_i8x16(g, a);
+        let ga_hi = wasm_unpackhi_i8x16(g, a);
+
+        v128_store(ptr, wasm_unpacklo_i8x16(rb_lo, ga_lo));
+        v128_store(ptr.add(1), wasm_unpackhi_i8x16(rb_lo, ga_lo));
+        v128_store(ptr.add(2), wasm_unpacklo_i8x16(rb_hi, ga_hi));
+        v128_store(ptr.add(3), wasm_unpackhi_i8x16(rb_hi, ga_hi));
+    }
+}
 
 pub(crate) fn wasm_unpremultiply_alpha_rgba(in_place: &mut [u8], _: WorkloadStrategy) {
     wasm_unpremultiply_alpha_rgba_impl(in_place);
 }
 
-#[inline]
-#[target_feature(enable = "simd128")]
-fn unpremultiply_vec(pixel: v128, alpha: v128) -> v128 {
-    let scale_back = u8x16_splat(255);
-
-    let low_part = u16x8_extmul_low_u8x16(pixel, scale_back);
-    let high_part = u16x8_extmul_high_u8x16(pixel, scale_back);
-
-    let low_alpha_part = u16x8_extend_low_u8x16(alpha);
-    let high_alpha_part = u16x8_extend_high_u8x16(alpha);
-
-    let lo_lo = f32x4_convert_u32x4(u32x4_extend_low_u16x8(low_part));
-    let lo_hi = f32x4_convert_u32x4(u32x4_extend_high_u16x8(low_part));
-    let hi_lo = f32x4_convert_u32x4(u32x4_extend_low_u16x8(high_part));
-    let hi_hi = f32x4_convert_u32x4(u32x4_extend_high_u16x8(high_part));
-
-    // f32x4_convert_u32x4 properly handles NaN so we can ignore 0 masking
-    let lo_lo_alpha = f32x4_convert_u32x4(u32x4_extend_low_u16x8(low_alpha_part));
-    let lo_hi_alpha = f32x4_convert_u32x4(u32x4_extend_high_u16x8(low_alpha_part));
-    let hi_lo_alpha = f32x4_convert_u32x4(u32x4_extend_low_u16x8(high_alpha_part));
-    let hi_hi_alpha = f32x4_convert_u32x4(u32x4_extend_high_u16x8(high_alpha_part));
-
-    let lo_lo_0 = u32x4_trunc_sat_f32x4(f32x4_div(lo_lo, lo_lo_alpha));
-    let lo_hi_0 = u32x4_trunc_sat_f32x4(f32x4_div(lo_hi, lo_hi_alpha));
-    let hi_lo_0 = u32x4_trunc_sat_f32x4(f32x4_div(hi_lo, hi_lo_alpha));
-    let hi_hi_0 = u32x4_trunc_sat_f32x4(f32x4_div(hi_hi, hi_hi_alpha));
-
-    let packed_lo_16 = u32x4_pack_trunc_u16x8(lo_lo_0, lo_hi_0);
-    let packed_hi_16 = u32x4_pack_trunc_u16x8(hi_lo_0, hi_hi_0);
-    u16x8_pack_sat_u8x16(packed_lo_16, packed_hi_16)
-}
-
-#[inline]
-#[target_feature(enable = "simd128")]
-pub(crate) fn wasm_u16x8_div_by_255(v: v128) -> v128 {
-    let biased = u16x8_add(v, u16x8_splat(128));
-    u16x8_shr(u16x8_add(biased, u16x8_shr(biased, 8)), 8)
-}
-
-#[inline]
-#[target_feature(enable = "simd128")]
-fn premultiply_vec(pixel: v128, alpha: v128) -> v128 {
-    let lo_product = u16x8_extmul_low_u8x16(pixel, alpha);
-    let hi_product = u16x8_extmul_high_u8x16(pixel, alpha);
-
-    let lo_packed = wasm_u16x8_div_by_255(lo_product);
-    let hi_packed = wasm_u16x8_div_by_255(hi_product);
-    u16x8_pack_sat_u8x16(lo_packed, hi_packed)
-}
-
 #[target_feature(enable = "simd128")]
 fn wasm_unpremultiply_alpha_rgba_impl(in_place: &mut [u8]) {
-    let mut rem = in_place;
-
-    for dst in rem.as_chunks_mut::<64>().0.iter_mut() {
-        let mut pixel = wasm_load_deinterleave_u8x4(dst);
-
-        pixel.0 = unpremultiply_vec(pixel.0, pixel.3);
-        pixel.1 = unpremultiply_vec(pixel.1, pixel.3);
-        pixel.2 = unpremultiply_vec(pixel.2, pixel.3);
-        wasm_store_interleave_u8x4(dst, pixel);
+    let (chunks, rem) = in_place.as_chunks_mut::<64>();
+    for chunk in chunks.iter_mut() {
+        unpremultiply_16(chunk);
     }
-
-    rem = rem.as_chunks_mut::<64>().1;
-
-    let table = unpremultiplication_table();
-
-    for dst in rem.as_chunks_mut::<4>().0.iter_mut() {
-        let a = dst[3];
-        dst[0] = table[unpremultiply_index(a, dst[0])];
-        dst[1] = table[unpremultiply_index(a, dst[1])];
-        dst[2] = table[unpremultiply_index(a, dst[2])];
+    if !rem.is_empty() {
+        let mut buffer = [0u8; 64];
+        buffer[..rem.len()].copy_from_slice(rem);
+        unpremultiply_16(&mut buffer);
+        rem.copy_from_slice(&buffer[..rem.len()]);
     }
 }
 
@@ -117,27 +168,58 @@ pub(crate) fn wasm_premultiply_alpha_rgba(dst: &mut [u8], src: &[u8]) {
     wasm_premultiply_alpha_rgba_impl(dst, src);
 }
 
-#[inline]
 #[target_feature(enable = "simd128")]
 fn wasm_premultiply_alpha_rgba_impl(dst: &mut [u8], src: &[u8]) {
-    let mut rem = dst;
-    let mut src_rem = src;
-
-    for (dst, src) in rem
-        .as_chunks_mut::<64>()
-        .0
-        .iter_mut()
-        .zip(src_rem.as_chunks::<64>().0.iter())
-    {
-        let mut pixel = wasm_load_deinterleave_u8x4(src);
-        pixel.0 = premultiply_vec(pixel.0, pixel.3);
-        pixel.1 = premultiply_vec(pixel.1, pixel.3);
-        pixel.2 = premultiply_vec(pixel.2, pixel.3);
-        wasm_store_interleave_u8x4(dst, pixel);
+    let (src_chunks, src_rem) = src.as_chunks::<16>();
+    let (dst_chunks, dst_rem) = dst.as_chunks_mut::<16>();
+    for (dst, src) in dst_chunks.iter_mut().zip(src_chunks.iter()) {
+        unsafe {
+            let v = premultiply_vec(v128_load(src.as_ptr() as *const v128));
+            v128_store(dst.as_mut_ptr() as *mut v128, v);
+        }
     }
+    let len = src_rem.len().min(dst_rem.len());
+    if len != 0 {
+        let mut buffer = [0u8; 16];
+        buffer[..len].copy_from_slice(&src_rem[..len]);
+        unsafe {
+            let v = premultiply_vec(v128_load(buffer.as_ptr() as *const v128));
+            v128_store(buffer.as_mut_ptr() as *mut v128, v);
+        }
+        dst_rem[..len].copy_from_slice(&buffer[..len]);
+    }
+}
 
-    rem = rem.as_chunks_mut::<64>().1;
-    src_rem = src_rem.as_chunks::<64>().1;
+/// Checks if alpha is not constant across the image.
+pub(crate) fn wasm_has_non_constant_cap_alpha_rgba8(
+    store: &[u8],
+    width: usize,
+    stride: usize,
+) -> bool {
+    wasm_has_non_constant_cap_alpha_rgba8_impl(store, width, stride)
+}
 
-    premultiply_alpha_rgba_row_impl(rem, src_rem);
+#[target_feature(enable = "simd128")]
+fn wasm_has_non_constant_cap_alpha_rgba8_impl(store: &[u8], width: usize, stride: usize) -> bool {
+    if store.is_empty() {
+        return false;
+    }
+    let first = store[3];
+    let v_first = u32x4_splat((first as u32) << 24);
+    let alpha_mask = u32x4_splat(0xff00_0000);
+    for row in store.chunks(stride) {
+        let (chunks, rem) = row[..width * 4].as_chunks::<16>();
+        let mut diff = u32x4_splat(0);
+        for chunk in chunks.iter() {
+            let pixels = unsafe { v128_load(chunk.as_ptr() as *const v128) };
+            diff = v128_or(diff, v128_xor(pixels, v_first));
+        }
+        if v128_any_true(v128_and(diff, alpha_mask)) {
+            return true;
+        }
+        if rem.as_chunks::<4>().0.iter().any(|px| px[3] != first) {
+            return true;
+        }
+    }
+    false
 }

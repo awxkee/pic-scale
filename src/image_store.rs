@@ -866,11 +866,18 @@ impl AssociateAlpha<u8, 4> for ImageStore<'_, u8, 4> {
 
     #[cfg(not(any(
         any(target_arch = "x86_64", target_arch = "x86"),
-        all(target_arch = "aarch64", feature = "neon")
+        all(target_arch = "aarch64", feature = "neon"),
+        all(target_arch = "wasm32", target_feature = "simd128")
     )))]
     fn is_alpha_premultiplication_needed(&self) -> bool {
         use crate::alpha_check::has_non_constant_cap_alpha_rgba8;
         has_non_constant_cap_alpha_rgba8(self.projected(), self.width, self.stride())
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    fn is_alpha_premultiplication_needed(&self) -> bool {
+        use crate::wasm32::wasm_has_non_constant_cap_alpha_rgba8;
+        wasm_has_non_constant_cap_alpha_rgba8(self.projected(), self.width, self.stride())
     }
 
     #[cfg(all(target_arch = "aarch64", feature = "neon"))]

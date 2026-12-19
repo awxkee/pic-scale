@@ -289,6 +289,21 @@ jobs:
       - run: cargo fuzz run resize_cbcr_f32 --features "${{ matrix.feature }}" -- -max_total_time=10
       - run: cargo fuzz run resize_plane_f32 --features "${{ matrix.feature }}" -- -max_total_time=10
 
+  fuzz_wasm:
+    name: Fuzzing WASM simd128
+    strategy:
+      matrix:
+        os: [ ubuntu-latest, ubuntu-24.04-arm ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: CASES=20000 ./wasm-fuzz/run.sh
+
   python_bindings:
     name: Python bindings
     runs-on: ubuntu-latest

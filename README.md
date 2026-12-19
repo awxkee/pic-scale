@@ -51,7 +51,7 @@ Here is a table which shows what's implemented with SIMD.
 |-----------------|------|-----|-----|------|------------|------| 
 | RGBA (8 bit)    | x    | ~   | x   | x    | x(avxvnni) | x    | 
 | RGB (8 bit)     | x    | ~   | x   | x    | x(avxvnni) | x    | 
-| Plane (8 bit)   | x    | ~   | x   | ~    | ~          | ~    | 
+| Plane (8 bit)   | x    | ~   | x   | ~    | ~          | x    | 
 | RGBA (8+ bit)   | x    | -   | x   | x    | x(avxvnni) | -    | 
 | RGB (8+ bit)    | x    | -   | ~   | x    | ~          | -    | 
 | Plane (8+ bit)  | x    | -   | ~   | x    | ~          | -    | 

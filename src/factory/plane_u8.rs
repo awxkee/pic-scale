@@ -96,8 +96,20 @@ impl HorizontalFilterPass<u8, f32, 1> for ImageStore<'_, u8, 1> {
                 _dispatcher_1_row = convolve_horizontal_plane_avx_row;
             }
         }
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        let alignment = 0usize;
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            use crate::wasm32::{
+                convolve_horizontal_plane_wasm_row, convolve_horizontal_plane_wasm_rows_4_u8,
+            };
+            _dispatcher_4_rows = Some(convolve_horizontal_plane_wasm_rows_4_u8);
+            _dispatcher_1_row = convolve_horizontal_plane_wasm_row;
+        }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        let alignment = crate::wasm32::PLANE_WEIGHTS_ALIGNMENT;
         use crate::support::PRECISION;
-        let i_weights = filter_weights.numerical_approximation::<i16, PRECISION>(0);
+        let i_weights = filter_weights.numerical_approximation::<i16, PRECISION>(alignment);
         Arc::new(HorizontalFiltering {
             filter_weights: i_weights,
             filter_4_rows: _dispatcher_4_rows,
