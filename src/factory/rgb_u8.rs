@@ -303,7 +303,14 @@ pub(crate) fn vertical_strategy_u8<const N: usize>(
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
-        _dispatcher = wasm_vertical_neon_row;
+        // The Q0.15 rounding of the 16-bit kernel adds up with the tap count.
+        _dispatcher = if _options.workload_strategy == crate::WorkloadStrategy::PreferSpeed
+            && _scale_factor < 24.
+        {
+            crate::wasm32::wasm_vertical_row_q15
+        } else {
+            wasm_vertical_neon_row
+        };
     }
     use crate::support::PRECISION;
     let i_weights = filter_weights.numerical_approximation::<i16, PRECISION>(0);

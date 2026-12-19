@@ -28,64 +28,46 @@
  */
 use std::arch::wasm32::*;
 
-#[inline]
-#[target_feature(enable = "simd128")]
-pub(crate) fn w_zeros() -> v128 {
-    i32x4_splat(0)
-}
-
-/// Packs two u32x4 into one u16x8 using truncation
-#[inline]
-#[target_feature(enable = "simd128")]
-pub(crate) fn u32x4_pack_trunc_u16x8(a: v128, b: v128) -> v128 {
-    u8x16_shuffle::<0, 1, 4, 5, 8, 9, 12, 13, 16, 17, 20, 21, 24, 25, 28, 29>(a, b)
-}
-
-/// Packs two u16x8 into one u8x16 using truncation
-#[inline]
-#[target_feature(enable = "simd128")]
-#[allow(dead_code)]
-pub(crate) fn u16x8_pack_trunc_u8x16(a: v128, b: v128) -> v128 {
-    u8x16_shuffle::<0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30>(a, b)
-}
-
-/// Packs two u16x8 into one u8x16 using unsigned saturation
-#[inline]
-#[target_feature(enable = "simd128")]
-pub(crate) fn u16x8_pack_sat_u8x16(a: v128, b: v128) -> v128 {
-    let maxval = u16x8_splat(255);
-    let a1 = v128_bitselect(maxval, a, u16x8_gt(a, maxval));
-    let b1 = v128_bitselect(maxval, b, u16x8_gt(b, maxval));
-    u8x16_shuffle::<0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30>(a1, b1)
-}
-
-#[inline]
-#[target_feature(enable = "simd128")]
+#[inline(always)]
 pub(crate) fn wasm_unpacklo_i8x16(a: v128, b: v128) -> v128 {
     u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(a, b)
 }
 
-#[inline]
-#[target_feature(enable = "simd128")]
+#[inline(always)]
 pub(crate) fn wasm_unpackhi_i8x16(a: v128, b: v128) -> v128 {
     u8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(a, b)
 }
 
-/// Packs two u16x8 into one u8x16 using unsigned saturation
-#[inline]
-#[target_feature(enable = "simd128")]
-pub(crate) fn i32x4_saturate_to_u8(a: v128) -> v128 {
-    let maxval = i32x4_splat(255);
-    let a1 = v128_bitselect(maxval, a, i32x4_gt(a, maxval));
-    u8x16_shuffle::<0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>(a1, a)
+/// Even bytes of `a`, then of `b`.
+#[inline(always)]
+pub(crate) fn wasm_unzip_even_i8x16(a: v128, b: v128) -> v128 {
+    u8x16_shuffle::<0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30>(a, b)
 }
 
-/// Packs two i32x4 into one u8x16 using unsigned saturation
-#[inline]
-#[target_feature(enable = "simd128")]
-pub(crate) fn i32x4_saturate2_to_u8(a0: v128, a1: v128) -> v128 {
-    let maxval = i32x4_splat(255);
-    let b0 = v128_bitselect(maxval, a0, i32x4_gt(a0, maxval));
-    let b1 = v128_bitselect(maxval, a1, i32x4_gt(a1, maxval));
-    u8x16_shuffle::<0, 4, 8, 12, 16, 20, 24, 28, 0, 0, 0, 0, 0, 0, 0, 0>(b0, b1)
+/// Odd bytes of `a`, then of `b`.
+#[inline(always)]
+pub(crate) fn wasm_unzip_odd_i8x16(a: v128, b: v128) -> v128 {
+    u8x16_shuffle::<1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31>(a, b)
+}
+
+/// Shifts four i32x4 accumulators right and packs them into one u8x16 with unsigned
+/// saturation.
+///
+/// The shifted values have to fit in i16, which holds for any 8-bit convolution.
+#[inline(always)]
+pub(crate) fn i32x4_pack_sat_u8x16<const PRECISION: i32>(
+    a0: v128,
+    a1: v128,
+    a2: v128,
+    a3: v128,
+) -> v128 {
+    let lo = i16x8_narrow_i32x4(
+        i32x4_shr(a0, PRECISION as u32),
+        i32x4_shr(a1, PRECISION as u32),
+    );
+    let hi = i16x8_narrow_i32x4(
+        i32x4_shr(a2, PRECISION as u32),
+        i32x4_shr(a3, PRECISION as u32),
+    );
+    u8x16_narrow_i16x8(lo, hi)
 }

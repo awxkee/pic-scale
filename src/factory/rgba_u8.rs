@@ -180,10 +180,20 @@ impl HorizontalFilterPass<u8, f32, 4> for ImageStore<'_, u8, 4> {
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         {
             use crate::wasm32::{
-                convolve_horizontal_rgba_wasm_row, convolve_horizontal_rgba_wasm_rows_4_u8,
+                convolve_horizontal_rgba_wasm_row, convolve_horizontal_rgba_wasm_row_q15,
+                convolve_horizontal_rgba_wasm_rows_4_u8,
+                convolve_horizontal_rgba_wasm_rows_4_u8_q15,
             };
-            _dispatcher_4_rows = Some(convolve_horizontal_rgba_wasm_rows_4_u8);
-            _dispatcher_1_row = convolve_horizontal_rgba_wasm_row;
+            // The Q0.15 rounding of the 16-bit kernel adds up with the tap count.
+            if _options.workload_strategy == crate::WorkloadStrategy::PreferSpeed
+                && _scale_factor < 24.
+            {
+                _dispatcher_4_rows = Some(convolve_horizontal_rgba_wasm_rows_4_u8_q15);
+                _dispatcher_1_row = convolve_horizontal_rgba_wasm_row_q15;
+            } else {
+                _dispatcher_4_rows = Some(convolve_horizontal_rgba_wasm_rows_4_u8);
+                _dispatcher_1_row = convolve_horizontal_rgba_wasm_row;
+            }
         }
         use crate::support::PRECISION;
         let i_weights = filter_weights.numerical_approximation::<i16, PRECISION>(0);

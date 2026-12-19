@@ -604,7 +604,7 @@ fn accumulate_pair_output(acc: &mut [int32x4_t; 4], input: [int16x8_t; 2], weigh
 
 #[cfg(feature = "rdm")]
 #[inline(always)]
-unsafe fn load_pair_input(src: *const u16) -> [int16x8_t; 2] {
+fn load_pair_input(src: *const u16) -> [int16x8_t; 2] {
     unsafe {
         [
             vreinterpretq_s16_u16(vld1q_u16(src)),
@@ -615,7 +615,7 @@ unsafe fn load_pair_input(src: *const u16) -> [int16x8_t; 2] {
 
 #[cfg(feature = "rdm")]
 #[inline(always)]
-unsafe fn store_pair_output(dst: *mut u16, acc: [int32x4_t; 4], max: uint16x8_t) {
+fn store_pair_output(dst: *mut u16, acc: [int32x4_t; 4], max: uint16x8_t) {
     use crate::support::PRECISION;
 
     unsafe {
