@@ -161,6 +161,7 @@ impl ResamplingPlan<u8, 4> for Ar30Plan {
         into: &mut ImageStoreMut<'_, u8, 4>,
         scratch: &mut [u8],
     ) -> Result<(), PicScaleError> {
+        let _pools = crate::threading_policy::PoolScope::enter();
         validate_sizes!(store, into, self.source_size, self.target_size);
         let scratch = validate_scratch!(scratch, self.scratch_size());
         if into.should_have_bit_depth() && !(1..=16).contains(&into.bit_depth) {

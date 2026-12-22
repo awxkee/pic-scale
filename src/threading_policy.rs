@@ -33,6 +33,10 @@ use std::num::NonZeroUsize;
 use std::thread::available_parallelism;
 
 use crate::ImageSize;
+use std::cell::RefCell;
+use std::marker::PhantomData;
+use std::ops::Deref;
+use std::rc::Rc;
 
 #[allow(unused)]
 pub(crate) struct LocalThreadPool {
@@ -50,6 +54,85 @@ impl LocalThreadPool {
 pub(crate) type ScalingPool = novtb::ThreadPool;
 #[cfg(not(feature = "threading"))]
 pub(crate) type ScalingPool = LocalThreadPool;
+
+/// The pool one stage of a resampling works with.
+///
+/// Inside a [`PoolScope`] stages that ask for the same number of threads get
+/// the same pool, so its threads are started once for the whole resampling.
+pub(crate) enum StagePool {
+    Own(ScalingPool),
+    #[cfg_attr(not(feature = "threading"), allow(dead_code))]
+    Scoped(Rc<ScalingPool>),
+}
+
+impl Deref for StagePool {
+    type Target = ScalingPool;
+
+    fn deref(&self) -> &ScalingPool {
+        match self {
+            StagePool::Own(pool) => pool,
+            StagePool::Scoped(pool) => pool,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ScopedPools {
+    depth: usize,
+    /// By thread count. Stages of one resampling ask for one or two counts.
+    pools: Vec<(usize, Rc<ScalingPool>)>,
+}
+
+thread_local! {
+    static SCOPED_POOLS: RefCell<ScopedPools> = RefCell::new(ScopedPools::default());
+}
+
+/// Keeps the pools that stages ask for on this thread until it is dropped.
+///
+/// A plan holds one while it runs, so every stage in it, and in the plans it
+/// calls, shares pools. Dropping the outermost one drops the pools: no pool
+/// outlives the resampling that made it.
+///
+/// A thread that is exiting may have destroyed the thread-local this uses
+/// while its other destructors still run. Then nothing is kept, and every
+/// stage makes its own pool.
+pub(crate) struct PoolScope {
+    counted: bool,
+    // Opened and closed on one thread.
+    _not_send: PhantomData<*const ()>,
+}
+
+impl PoolScope {
+    pub(crate) fn enter() -> Self {
+        let counted = SCOPED_POOLS
+            .try_with(|scoped| scoped.borrow_mut().depth += 1)
+            .is_ok();
+        PoolScope {
+            counted,
+            _not_send: PhantomData,
+        }
+    }
+}
+
+impl Drop for PoolScope {
+    fn drop(&mut self) {
+        if !self.counted {
+            return;
+        }
+        let pools = SCOPED_POOLS.try_with(|scoped| {
+            let mut scoped = scoped.borrow_mut();
+            scoped.depth -= 1;
+            if scoped.depth == 0 {
+                std::mem::take(&mut scoped.pools)
+            } else {
+                Vec::new()
+            }
+        });
+        // Dropped with the thread-local released: a pool may wait for its
+        // threads here.
+        drop(pools);
+    }
+}
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Default)]
@@ -113,18 +196,45 @@ impl ThreadingPolicy {
         }
     }
 
-    pub(crate) fn get_nova_pool(&self, _for_size: ImageSize) -> ScalingPool {
+    pub(crate) fn get_nova_pool(&self, _for_size: ImageSize) -> StagePool {
         #[cfg(feature = "threading")]
         {
             if *self == ThreadingPolicy::Single {
-                return ScalingPool::new(1);
+                return StagePool::Own(ScalingPool::new(1));
             }
             let thread_count = self.thread_count(_for_size);
-            ScalingPool::new(thread_count)
+            // A pool of one has no threads to keep.
+            if thread_count <= 1 {
+                return StagePool::Own(ScalingPool::new(1));
+            }
+            let scoped = SCOPED_POOLS.try_with(|scoped| {
+                let mut scoped = scoped.borrow_mut();
+                if scoped.depth == 0 {
+                    return None;
+                }
+                let known = scoped
+                    .pools
+                    .iter()
+                    .find(|(count, _)| *count == thread_count);
+                let pool = match known {
+                    Some((_, pool)) => pool.clone(),
+                    None => {
+                        let pool = Rc::new(ScalingPool::new(thread_count));
+                        scoped.pools.push((thread_count, pool.clone()));
+                        pool
+                    }
+                };
+                Some(StagePool::Scoped(pool))
+            });
+            match scoped {
+                Ok(Some(pool)) => pool,
+                // No plan is running here, or the thread is exiting.
+                _ => StagePool::Own(ScalingPool::new(thread_count)),
+            }
         }
         #[cfg(not(feature = "threading"))]
         {
-            ScalingPool::new(1)
+            StagePool::Own(ScalingPool::new(1))
         }
     }
 }
@@ -162,6 +272,91 @@ mod tests {
         // Small images stay on the calling thread in either direction.
         let small = ThreadingPolicy::work_size(ImageSize::new(640, 480), ImageSize::new(64, 64));
         assert_eq!(ThreadingPolicy::Adaptive.thread_count(small), 1);
+    }
+
+    #[test]
+    fn resampling_works_in_a_thread_local_destructor() {
+        use crate::{ImageStore, ImageStoreMut, ResamplingFunction, Scaler};
+        fn resize(policy: ThreadingPolicy) {
+            let (source_size, target_size) = (ImageSize::new(64, 48), ImageSize::new(40, 30));
+            let pixels = vec![127u8; source_size.width * source_size.height * 4];
+            let source =
+                ImageStore::<u8, 4>::from_slice(&pixels, source_size.width, source_size.height)
+                    .unwrap();
+            let plan = Scaler::new(ResamplingFunction::Lanczos3)
+                .set_threading_policy(policy)
+                .plan_rgba_resampling(source_size, target_size, true)
+                .unwrap();
+            let mut target = ImageStoreMut::<u8, 4>::alloc(target_size.width, target_size.height);
+            plan.resample(&source, &mut target).unwrap();
+            assert!(target.as_bytes().iter().all(|&v| v == 127));
+        }
+        struct ResizeOnExit(std::sync::mpsc::Sender<()>);
+        impl Drop for ResizeOnExit {
+            fn drop(&mut self) {
+                resize(ThreadingPolicy::Single);
+                resize(ThreadingPolicy::Fixed(2));
+                self.0.send(()).unwrap();
+            }
+        }
+        thread_local! {
+            static ON_EXIT: RefCell<Option<ResizeOnExit>> = const { RefCell::new(None) };
+        }
+        // The order in which a thread's locals are destroyed is not ours to
+        // pick, so the pools' one is first used before and after this one.
+        for resize_first in [false, true] {
+            let (done, wait) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                if resize_first {
+                    resize(ThreadingPolicy::Fixed(2));
+                }
+                ON_EXIT.with(|slot| *slot.borrow_mut() = Some(ResizeOnExit(done)));
+                if !resize_first {
+                    resize(ThreadingPolicy::Fixed(2));
+                }
+            })
+            .join()
+            .unwrap();
+            wait.recv().expect("the destructor did not finish");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "threading")]
+    fn stages_share_a_pool_inside_a_scope() {
+        let policy = ThreadingPolicy::Fixed(4);
+        let size = ImageSize::new(64, 64);
+        let scoped = |pool: &StagePool| match pool {
+            StagePool::Scoped(pool) => Some(Rc::as_ptr(pool)),
+            StagePool::Own(_) => None,
+        };
+        let pools_kept = || SCOPED_POOLS.with(|scoped| scoped.borrow().pools.len());
+
+        // Outside of a scope every stage has its own.
+        assert!(scoped(&policy.get_nova_pool(size)).is_none());
+        {
+            let _outer = PoolScope::enter();
+            let first = policy.get_nova_pool(size);
+            assert!(scoped(&first).is_some());
+            assert_eq!(scoped(&first), scoped(&policy.get_nova_pool(size)));
+            {
+                // A plan called by another plan.
+                let _inner = PoolScope::enter();
+                assert_eq!(scoped(&first), scoped(&policy.get_nova_pool(size)));
+            }
+            assert_eq!(scoped(&first), scoped(&policy.get_nova_pool(size)));
+            // Another thread count is another pool, kept as well.
+            let other = ThreadingPolicy::Fixed(2).get_nova_pool(size);
+            assert!(scoped(&other).is_some());
+            assert_ne!(scoped(&first), scoped(&other));
+            // One thread needs no pool.
+            assert!(scoped(&ThreadingPolicy::Single.get_nova_pool(size)).is_none());
+            assert!(scoped(&ThreadingPolicy::Fixed(1).get_nova_pool(size)).is_none());
+            assert_eq!(pools_kept(), 2);
+        }
+        // Nothing outlives the scope.
+        assert_eq!(pools_kept(), 0);
+        assert!(scoped(&policy.get_nova_pool(size)).is_none());
     }
 
     #[test]

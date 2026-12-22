@@ -105,6 +105,7 @@ where
         destination: &mut ImageStoreMut<'_, T, N>,
         scratch: &mut [T],
     ) -> Result<(), PicScaleError> {
+        let _pools = crate::threading_policy::PoolScope::enter();
         validate_sizes!(source, destination, self.source_size, self.target_size);
         let scratch = validate_scratch!(scratch, self.scratch_size());
         if destination.should_have_bit_depth() && !(1..=16).contains(&destination.bit_depth) {
