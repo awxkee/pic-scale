@@ -243,7 +243,7 @@ pub(crate) fn vertical_strategy_u8<const N: usize>(
             }
             crate::WorkloadStrategy::PreferSpeed => {
                 // The Q0.15 rounding of this kernel adds up with the tap count:
-                // flat colours stay exact up to ~33x, the first one drifts at 36x.
+                // flat colors stay exact up to ~33x, the first one drifts at 36x.
                 #[cfg(feature = "rdm")]
                 if _scale_factor < 24. && std::arch::is_aarch64_feature_detected!("rdm") {
                     use crate::neon::convolve_vertical_neon_i16_precision;

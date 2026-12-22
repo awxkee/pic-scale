@@ -72,6 +72,7 @@ impl AlphaPlan {
         for<'a> ImageStore<'a, T, N>: AssociateAlpha<T, N>,
         for<'a> ImageStoreMut<'a, T, N>: CheckStoreDensity + UnassociateAlpha<T, N>,
     {
+        let _pools = crate::threading_policy::PoolScope::enter();
         validate_sizes!(store, into, self.source_size, self.target_size);
         let alpha_scratch_size = self.alpha_scratch_size::<N>();
         let scratch = match scratch {
@@ -419,6 +420,7 @@ where
         scratch: Option<&mut [T]>,
         band_size: usize,
     ) -> Result<(), PicScaleError> {
+        let _pools = crate::threading_policy::PoolScope::enter();
         validate_sizes!(store, into, self.alpha.source_size, self.alpha.target_size);
 
         let filter_size = self.filter_scratch_size();

@@ -74,6 +74,7 @@ impl<T: Default + Clone + Copy + Debug, R: Default + Clone + Copy + Debug, const
         into: &mut ImageStoreMut<'_, T, N>,
         _: &mut [T],
     ) -> Result<(), PicScaleError> {
+        let _pools = crate::threading_policy::PoolScope::enter();
         let new_size = into.size();
         into.validate()?;
         store.validate()?;

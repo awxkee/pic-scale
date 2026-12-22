@@ -58,7 +58,7 @@ fn premultiply_vec(pixels: v128) -> v128 {
     u8x16_narrow_i16x8(lo, hi)
 }
 
-/// Unpremultiplies one colour plane of 16 pixels.
+/// Unpremultiplies one color plane of 16 pixels.
 #[inline(always)]
 fn unpremultiply_plane(
     color: v128,
