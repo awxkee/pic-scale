@@ -205,6 +205,16 @@ impl HorizontalFilterPass<u8, f32, 3> for ImageStore<'_, u8, 3> {
         {
             return plan;
         }
+        #[cfg(all(target_arch = "aarch64", feature = "neon", not(feature = "rdm")))]
+        let use_rdm = false;
+        #[cfg(all(target_arch = "aarch64", feature = "neon"))]
+        if let Some(plan) = crate::plan::packed::plan_u8(&filter, _options, use_rdm) {
+            return plan;
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "avx"))]
+        if use_avx2 && let Some(plan) = crate::plan::packed::plan_u8(&filter, _options, false) {
+            return plan;
+        }
         Arc::new(filter)
     }
 }

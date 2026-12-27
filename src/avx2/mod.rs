@@ -35,6 +35,7 @@ mod alpha_u8;
 mod ar30_utils;
 mod check_alpha;
 mod horizontal_ar30;
+pub(crate) mod packed;
 mod periodic;
 mod plane_f32;
 mod plane_f32_f64;

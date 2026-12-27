@@ -45,6 +45,7 @@ mod check_alpha;
 mod convolve_f16;
 #[cfg(all(test, feature = "nightly_i8mm"))]
 mod i8mm_tests;
+pub(crate) mod packed;
 mod periodic;
 mod plane_f32;
 mod plane_f32_f64;

@@ -46,6 +46,8 @@ impl HorizontalFilterPass<u8, f32, 1> for ImageStore<'_, u8, 1> {
         threading_policy: ThreadingPolicy,
         _options: ConvolutionOptions,
     ) -> Arc<dyn RowFilter<u8, 1> + Send + Sync> {
+        #[cfg(all(target_arch = "aarch64", feature = "rdm"))]
+        let mut use_rdm = false;
         let _scale_factor = _options.src_size.width as f32 / _options.dst_size.width as f32;
         let mut _dispatcher_4_rows: Option<
             fn(&[u8], usize, &mut [u8], usize, &FilterWeights<i16>, u32),
@@ -73,6 +75,7 @@ impl HorizontalFilterPass<u8, f32, 1> for ImageStore<'_, u8, 1> {
                             convolve_horizontal_plane_neon_rdm_row,
                             convolve_horizontal_plane_neon_rows_rdm_4_u8,
                         };
+                        use_rdm = true;
                         _dispatcher_4_rows = Some(convolve_horizontal_plane_neon_rows_rdm_4_u8);
                         _dispatcher_1_row = convolve_horizontal_plane_neon_rdm_row;
                     }
@@ -110,12 +113,23 @@ impl HorizontalFilterPass<u8, f32, 1> for ImageStore<'_, u8, 1> {
         let alignment = crate::wasm32::PLANE_WEIGHTS_ALIGNMENT;
         use crate::support::PRECISION;
         let i_weights = filter_weights.numerical_approximation::<i16, PRECISION>(alignment);
-        Arc::new(HorizontalFiltering {
+        let filter = HorizontalFiltering {
             filter_weights: i_weights,
             filter_4_rows: _dispatcher_4_rows,
             filter_row: _dispatcher_1_row,
             _threading_policy: threading_policy,
-        })
+        };
+        #[cfg(all(target_arch = "aarch64", feature = "neon", not(feature = "rdm")))]
+        let use_rdm = false;
+        #[cfg(all(target_arch = "aarch64", feature = "neon"))]
+        if let Some(plan) = crate::plan::packed::plan_u8(&filter, _options, use_rdm) {
+            return plan;
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "avx"))]
+        if let Some(plan) = crate::plan::packed::plan_u8(&filter, _options, false) {
+            return plan;
+        }
+        Arc::new(filter)
     }
 }
 

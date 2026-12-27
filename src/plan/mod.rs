@@ -40,6 +40,11 @@ mod noop_plan;
     all(target_arch = "aarch64", feature = "neon"),
     all(target_arch = "x86_64", feature = "avx")
 ))]
+pub(crate) mod packed;
+#[cfg(any(
+    all(target_arch = "aarch64", feature = "neon"),
+    all(target_arch = "x86_64", feature = "avx")
+))]
 pub(crate) mod periodic;
 mod planner;
 mod superresolution;

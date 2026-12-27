@@ -43,6 +43,13 @@ impl HorizontalFilterPass<u16, f32, 1> for ImageStore<'_, u16, 1> {
         if options.bit_depth <= 12 {
             let approx =
                 filter_weights.numerical_approximation_i16::<{ crate::support::PRECISION }>(0);
+            #[cfg(any(
+                all(target_arch = "aarch64", feature = "neon"),
+                all(target_arch = "x86_64", feature = "avx")
+            ))]
+            if let Some(plan) = crate::plan::packed::plan_u16(&approx, options, threading_policy) {
+                return plan;
+            }
             #[cfg(all(target_arch = "x86_64", feature = "avx"))]
             if std::arch::is_x86_feature_detected!("avx2") {
                 #[cfg(feature = "avx512")]
@@ -103,6 +110,13 @@ impl HorizontalFilterPass<u16, f32, 1> for ImageStore<'_, u16, 1> {
             let has_fma = std::arch::is_x86_feature_detected!("fma");
             if has_avx {
                 if has_fma {
+                    if let Some(plan) = crate::plan::packed::plan_u16_high(
+                        &filter_weights,
+                        options,
+                        threading_policy,
+                    ) {
+                        return plan;
+                    }
                     use crate::avx2::{
                         convolve_horizontal_plane_avx_rows_4_u16_fma,
                         convolve_horizontal_plane_avx_u16_row_fma,
@@ -137,6 +151,11 @@ impl HorizontalFilterPass<u16, f32, 1> for ImageStore<'_, u16, 1> {
                         convolve_horizontal_plane_neon_u16_hb_row,
                     };
                     let approx_num = filter_weights.numerical_approximation::<i32, 31>(0);
+                    if let Some(plan) =
+                        crate::plan::packed::plan_u16_high(&approx_num, options, threading_policy)
+                    {
+                        return plan;
+                    }
 
                     return Arc::new(HorizontalFiltering {
                         filter_weights: approx_num,
