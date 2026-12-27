@@ -30,7 +30,9 @@ use crate::convolution::{HorizontalFilterPass, VerticalConvolutionPass};
 use crate::image_store::CheckStoreDensity;
 use crate::math::WeightsGenerator;
 use crate::plan::superresolution::plan_intermediate_sizes;
-use crate::plan::supersampling::{supersampling_intermediate_size, supersampling_prefilter};
+use crate::plan::supersampling::{
+    needs_supersampling, prefilter_scaler, supersampling_intermediate_size,
+};
 use crate::plan::{MultiStepResamplePlan, ResampleNearestPlan};
 use crate::support::check_image_size_overflow;
 use crate::{
@@ -83,7 +85,6 @@ impl DefaultPlanner {
         source_size: ImageSize,
         destination_size: ImageSize,
         bit_depth: usize,
-        prefilter: ResamplingFunction,
     ) -> Result<Arc<Resampling<T, N>>, PicScaleError>
     where
         T: Clone + Copy + Debug + Send + Sync + Default + WeightsGenerator<W> + 'static,
@@ -93,13 +94,7 @@ impl DefaultPlanner {
     {
         let intermediate = supersampling_intermediate_size(source_size, destination_size);
 
-        let pre_scaler = Scaler {
-            function: prefilter,
-            threading_policy: scaler.threading_policy,
-            workload_strategy: scaler.workload_strategy,
-            multi_step_upscaling: false,
-            supersampling: false,
-        };
+        let pre_scaler = prefilter_scaler(scaler);
 
         let pre_plan =
             pre_scaler.build_single_step_plan::<T, W, N>(source_size, intermediate, bit_depth)?;
@@ -176,7 +171,7 @@ impl DefaultPlanner {
             let ratio_w = source_size.width as f64 / destination_size.width as f64;
             let ratio_h = source_size.height as f64 / destination_size.height as f64;
 
-            if let Some(prefilter) = supersampling_prefilter(ratio_w, ratio_h) {
+            if needs_supersampling(ratio_w, ratio_h) {
                 let intermediate = supersampling_intermediate_size(source_size, destination_size);
 
                 if intermediate.width < source_size.width
@@ -187,7 +182,6 @@ impl DefaultPlanner {
                         source_size,
                         destination_size,
                         bit_depth,
-                        prefilter,
                     );
                 }
             }

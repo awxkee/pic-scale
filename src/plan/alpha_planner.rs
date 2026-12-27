@@ -31,7 +31,9 @@ use crate::image_store::{AssociateAlpha, CheckStoreDensity, UnassociateAlpha};
 use crate::math::WeightsGenerator;
 use crate::plan::default_planner::DefaultPlanner;
 use crate::plan::superresolution::plan_intermediate_sizes;
-use crate::plan::supersampling::{supersampling_intermediate_size, supersampling_prefilter};
+use crate::plan::supersampling::{
+    needs_supersampling, prefilter_scaler, supersampling_intermediate_size,
+};
 use crate::plan::{
     MultiStepResamplePlan, NoopPlan, ResampleNearestPlan, TrampolineFiltering, make_alpha_plan,
     prefers_horizontal_first,
@@ -99,15 +101,17 @@ impl AlphaPlanner {
     }
 
     /// Builds a two-step supersampling plan for large downscales:
-    /// a cheap pre-filter pass to an intermediate size, then a quality pass
+    /// an area average to an intermediate size, then a quality pass
     /// to the final destination.
+    ///
+    /// The average blends pixels, so alpha is associated before it and the
+    /// data stays premultiplied until the quality pass is done.
     fn plan_supersampling<T, W, const N: usize>(
         scaler: &Scaler,
         source_size: ImageSize,
         destination_size: ImageSize,
         bit_depth: usize,
         needs_alpha_premultiplication: bool,
-        prefilter: ResamplingFunction,
     ) -> Result<Arc<Resampling<T, N>>, PicScaleError>
     where
         T: Clone + Copy + Debug + Send + Sync + Default + WeightsGenerator<W> + 'static,
@@ -117,33 +121,22 @@ impl AlphaPlanner {
     {
         let intermediate = supersampling_intermediate_size(source_size, destination_size);
 
-        // Nearest does pixel selection only — premultiplication has no effect.
-        let prefilter_needs_alpha =
-            needs_alpha_premultiplication && prefilter != ResamplingFunction::Nearest;
-
-        let pre_scaler = Scaler {
-            function: prefilter,
-            threading_policy: scaler.threading_policy,
-            workload_strategy: scaler.workload_strategy,
-            multi_step_upscaling: false,
-            supersampling: false,
-        };
-
-        let pre_plan = Self::build_pre_pass_plan::<T, W, N>(
-            &pre_scaler,
+        let pre_plan = Self::build_single_step_plan_with_alpha::<T, W, N>(
+            &prefilter_scaler(scaler),
             source_size,
             intermediate,
             bit_depth,
-            prefilter_needs_alpha,
+            needs_alpha_premultiplication,
+            false,
         )?;
 
-        let quality_plan = Self::build_quality_pass_plan::<T, W, N>(
+        let quality_plan = Self::build_single_step_plan_with_alpha::<T, W, N>(
             scaler,
             intermediate,
             destination_size,
             bit_depth,
+            false,
             needs_alpha_premultiplication,
-            prefilter_needs_alpha,
         )?;
 
         Ok(Arc::new(MultiStepResamplePlan::new(
@@ -151,78 +144,6 @@ impl AlphaPlanner {
             source_size,
             destination_size,
         )))
-    }
-
-    /// Builds the averaging pre-pass for supersampling.
-    /// Associates alpha before blending if needed; keeps data premultiplied
-    /// for the quality pass.
-    fn build_pre_pass_plan<T, W, const N: usize>(
-        pre_scaler: &Scaler,
-        source_size: ImageSize,
-        intermediate: ImageSize,
-        bit_depth: usize,
-        prefilter_needs_alpha: bool,
-    ) -> Result<Arc<Resampling<T, N>>, PicScaleError>
-    where
-        T: Clone + Copy + Debug + Send + Sync + Default + WeightsGenerator<W> + 'static,
-        for<'a> ImageStore<'a, T, N>:
-            VerticalConvolutionPass<T, W, N> + HorizontalFilterPass<T, W, N> + AssociateAlpha<T, N>,
-        for<'a> ImageStoreMut<'a, T, N>: CheckStoreDensity + UnassociateAlpha<T, N>,
-    {
-        if prefilter_needs_alpha {
-            // Associate before averaging; leave premultiplied for quality pass.
-            Self::build_single_step_plan_with_alpha::<T, W, N>(
-                pre_scaler,
-                source_size,
-                intermediate,
-                bit_depth,
-                true,  // associate
-                false, // keep premultiplied
-            )
-        } else {
-            // Nearest pre-pass: plain resize, no alpha handling.
-            pre_scaler.build_single_step_plan::<T, W, N>(source_size, intermediate, bit_depth)
-        }
-    }
-
-    /// Builds the quality pass for supersampling.
-    /// If the pre-pass already premultiplied, skip association and only
-    /// unassociate at the end. Otherwise handle alpha as a normal single step.
-    fn build_quality_pass_plan<T, W, const N: usize>(
-        scaler: &Scaler,
-        intermediate: ImageSize,
-        destination_size: ImageSize,
-        bit_depth: usize,
-        needs_alpha_premultiplication: bool,
-        prefilter_needs_alpha: bool,
-    ) -> Result<Arc<Resampling<T, N>>, PicScaleError>
-    where
-        T: Clone + Copy + Debug + Send + Sync + Default + WeightsGenerator<W> + 'static,
-        for<'a> ImageStore<'a, T, N>:
-            VerticalConvolutionPass<T, W, N> + HorizontalFilterPass<T, W, N> + AssociateAlpha<T, N>,
-        for<'a> ImageStoreMut<'a, T, N>: CheckStoreDensity + UnassociateAlpha<T, N>,
-    {
-        if prefilter_needs_alpha {
-            // Data is already premultiplied — skip association, only unassociate.
-            Self::build_single_step_plan_with_alpha::<T, W, N>(
-                scaler,
-                intermediate,
-                destination_size,
-                bit_depth,
-                false, // already premultiplied
-                true,  // unassociate
-            )
-        } else {
-            // Nearest pre-pass left straight alpha — full associate+unassociate.
-            Self::build_single_step_plan_with_alpha::<T, W, N>(
-                scaler,
-                intermediate,
-                destination_size,
-                bit_depth,
-                needs_alpha_premultiplication,
-                needs_alpha_premultiplication,
-            )
-        }
     }
 
     pub(crate) fn plan_generic_resize_with_alpha<
@@ -284,7 +205,7 @@ impl AlphaPlanner {
             let ratio_w = source_size.width as f64 / destination_size.width as f64;
             let ratio_h = source_size.height as f64 / destination_size.height as f64;
 
-            if let Some(prefilter) = supersampling_prefilter(ratio_w, ratio_h) {
+            if needs_supersampling(ratio_w, ratio_h) {
                 let intermediate = supersampling_intermediate_size(source_size, destination_size);
 
                 if intermediate.width < source_size.width
@@ -296,7 +217,6 @@ impl AlphaPlanner {
                         destination_size,
                         bit_depth,
                         needs_alpha_premultiplication,
-                        prefilter,
                     );
                 }
             }
@@ -369,7 +289,7 @@ impl AlphaPlanner {
 
         let vertical_plan = if should_do_vertical {
             let vertical_filters =
-                T::make_weights(scaler.function, source_size.height, destination_size.height)?;
+                scaler.make_weights::<T, W>(source_size.height, destination_size.height)?;
             vertical_taps = vertical_filters.kernel_size;
             Some(ImageStore::<T, N>::vertical_plan(
                 vertical_filters,
@@ -382,7 +302,7 @@ impl AlphaPlanner {
 
         let horizontal_plan = if should_do_horizontal {
             let horizontal_filters =
-                T::make_weights(scaler.function, source_size.width, destination_size.width)?;
+                scaler.make_weights::<T, W>(source_size.width, destination_size.width)?;
             horizontal_taps = horizontal_filters.kernel_size;
             Some(ImageStore::<T, N>::horizontal_plan(
                 horizontal_filters,

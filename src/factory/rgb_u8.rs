@@ -201,7 +201,8 @@ impl HorizontalFilterPass<u8, f32, 3> for ImageStore<'_, u8, 3> {
             return plan;
         }
         #[cfg(all(target_arch = "x86_64", feature = "avx"))]
-        if use_avx2 && let Some(plan) = crate::avx2::periodic_avx2(&filter, _options.src_size.width)
+        if use_avx2
+            && let Some(plan) = crate::avx2::periodic2_avx2(&filter, _options.src_size.width)
         {
             return plan;
         }
@@ -213,6 +214,13 @@ impl HorizontalFilterPass<u8, f32, 3> for ImageStore<'_, u8, 3> {
         }
         #[cfg(all(target_arch = "x86_64", feature = "avx"))]
         if use_avx2 && let Some(plan) = crate::plan::packed::plan_u8(&filter, _options, false) {
+            return plan;
+        }
+        // Packed windows are the faster of the two for the short kernels they take.
+        #[cfg(all(target_arch = "x86_64", feature = "avx"))]
+        if use_avx2
+            && let Some(plan) = crate::avx2::periodic3_avx2(&filter, _options.src_size.width)
+        {
             return plan;
         }
         Arc::new(filter)

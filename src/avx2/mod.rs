@@ -80,7 +80,7 @@ pub(crate) use check_alpha::{
 pub(crate) use horizontal_ar30::{
     avx_convolve_horizontal_rgba_rows_4_ar30, avx_convolve_horizontal_rgba_rows_ar30,
 };
-pub(crate) use periodic::periodic_avx2;
+pub(crate) use periodic::{periodic_avx2, periodic2_avx2, periodic3_avx2};
 pub(crate) use plane_f32::{
     convolve_horizontal_plane_avx_row_one_f32_default,
     convolve_horizontal_plane_avx_row_one_f32_fma,

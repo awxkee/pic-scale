@@ -39,6 +39,12 @@ pub(crate) trait WeightsGenerator<R> {
         in_size: usize,
         out_size: usize,
     ) -> Result<FilterWeights<R>, PicScaleError>;
+
+    /// Weights of the exact area average, see [`generate_exact_area_weights`].
+    fn make_area_weights(
+        in_size: usize,
+        out_size: usize,
+    ) -> Result<FilterWeights<R>, PicScaleError>;
 }
 
 impl WeightsGenerator<f32> for u8 {
@@ -48,6 +54,13 @@ impl WeightsGenerator<f32> for u8 {
         out_size: usize,
     ) -> Result<FilterWeights<f32>, PicScaleError> {
         generate_weights::<f32, f64>(function, in_size, out_size, true, true)
+    }
+
+    fn make_area_weights(
+        in_size: usize,
+        out_size: usize,
+    ) -> Result<FilterWeights<f32>, PicScaleError> {
+        generate_exact_area_weights(in_size, out_size)
     }
 }
 
@@ -59,6 +72,13 @@ impl WeightsGenerator<f32> for u16 {
     ) -> Result<FilterWeights<f32>, PicScaleError> {
         generate_weights::<f32, f64>(function, in_size, out_size, true, true)
     }
+
+    fn make_area_weights(
+        in_size: usize,
+        out_size: usize,
+    ) -> Result<FilterWeights<f32>, PicScaleError> {
+        generate_exact_area_weights(in_size, out_size)
+    }
 }
 
 impl WeightsGenerator<f32> for i16 {
@@ -68,6 +88,13 @@ impl WeightsGenerator<f32> for i16 {
         out_size: usize,
     ) -> Result<FilterWeights<f32>, PicScaleError> {
         generate_weights::<f32, f64>(function, in_size, out_size, true, true)
+    }
+
+    fn make_area_weights(
+        in_size: usize,
+        out_size: usize,
+    ) -> Result<FilterWeights<f32>, PicScaleError> {
+        generate_exact_area_weights(in_size, out_size)
     }
 }
 
@@ -79,6 +106,13 @@ impl WeightsGenerator<f32> for f32 {
     ) -> Result<FilterWeights<f32>, PicScaleError> {
         generate_weights::<f32, f64>(function, in_size, out_size, true, true)
     }
+
+    fn make_area_weights(
+        in_size: usize,
+        out_size: usize,
+    ) -> Result<FilterWeights<f32>, PicScaleError> {
+        generate_exact_area_weights(in_size, out_size)
+    }
 }
 
 impl WeightsGenerator<f64> for f32 {
@@ -88,6 +122,13 @@ impl WeightsGenerator<f64> for f32 {
         out_size: usize,
     ) -> Result<FilterWeights<f64>, PicScaleError> {
         generate_weights::<f64, DoubleDouble>(function, in_size, out_size, true, true)
+    }
+
+    fn make_area_weights(
+        in_size: usize,
+        out_size: usize,
+    ) -> Result<FilterWeights<f64>, PicScaleError> {
+        generate_exact_area_weights(in_size, out_size)
     }
 }
 
@@ -104,6 +145,13 @@ impl WeightsGenerator<f32> for f16 {
         out_size: usize,
     ) -> Result<FilterWeights<f32>, PicScaleError> {
         generate_weights::<f32, f64>(function, in_size, out_size, true, true)
+    }
+
+    fn make_area_weights(
+        in_size: usize,
+        out_size: usize,
+    ) -> Result<FilterWeights<f32>, PicScaleError> {
+        generate_exact_area_weights(in_size, out_size)
     }
 }
 
@@ -312,6 +360,59 @@ where
         kernel_size,
         out_size,
         filter_radius.as_(),
+        bounds,
+    ))
+}
+
+/// Weights of the exact area average: an output pixel covers `in_size / out_size`
+/// source pixels and weighs each by the share of it that lies inside.
+///
+/// The window is the covered span itself, so a whole ratio gives the plain block
+/// mean and no window is cut at an image edge. [`ResamplingFunction::Box`] and
+/// [`ResamplingFunction::Area`] average a wider window when downscaling.
+fn generate_exact_area_weights<T>(
+    in_size: usize,
+    out_size: usize,
+) -> Result<FilterWeights<T>, PicScaleError>
+where
+    T: Copy + Default + 'static,
+    f64: AsPrimitive<T>,
+{
+    if in_size == 0 || out_size == 0 {
+        return Err(PicScaleError::ZeroImageDimensions);
+    }
+    // Positions are whole numbers in units of `1 / out_size` of a source pixel:
+    // a source pixel spans `out_size` of them and an output pixel `in_size`.
+    let (input, output) = (in_size as u64, out_size as u64);
+    input
+        .checked_mul(output)
+        .ok_or(PicScaleError::DestinationImageIsTooLarge)?;
+    let kernel_size = in_size.div_ceil(out_size) + usize::from(!in_size.is_multiple_of(out_size));
+    let kernel_size = kernel_size.min(in_size);
+    let weight_count = kernel_size
+        .checked_mul(out_size)
+        .ok_or(PicScaleError::DestinationImageIsTooLarge)?;
+    let mut weights = try_vec![T::default(); weight_count];
+    let mut bounds = try_vec![FilterBounds::new(0, 0); out_size];
+    let share = (input as f64).recip();
+    let kernels = bounds.iter_mut().zip(weights.chunks_exact_mut(kernel_size));
+    for (i, (bound, kernel)) in kernels.enumerate() {
+        let low = i as u64 * input;
+        let high = low + input;
+        let start = low / output;
+        let end = high.div_ceil(output);
+        *bound = FilterBounds::new(start as usize, (end - start) as usize);
+        for (weight, pixel) in kernel.iter_mut().zip(start..end) {
+            let covered = high.min((pixel + 1) * output) - low.max(pixel * output);
+            *weight = (covered as f64 * share).as_();
+        }
+    }
+    Ok(FilterWeights::new(
+        weights,
+        kernel_size,
+        kernel_size,
+        out_size,
+        (in_size / out_size).max(1) as i32,
         bounds,
     ))
 }
@@ -1188,5 +1289,75 @@ mod tests {
         // Only windows clipped by the image edges are computed after the first two.
         let computed = replayed.iter().filter(|&&copied| !copied).count();
         assert!((2..=12).contains(&computed), "{computed} kernels computed");
+    }
+
+    // Every unit of a fine grid lies in one source pixel and one output pixel, so
+    // counting the units of each pair gives the shares without the formula under test.
+    #[test]
+    fn exact_area_weights_are_the_covered_shares() {
+        let sizes = [
+            (32, 8),
+            (32, 10),
+            (30, 10),
+            (28, 8),
+            (7, 3),
+            (9, 4),
+            (5, 5),
+            (3, 4),
+            (1, 1),
+            (4928, 1232),
+            (3279, 818),
+        ];
+        for (in_size, out_size) in sizes {
+            let case = format!("{in_size}->{out_size}");
+            let weights: FilterWeights<f32> = u8::make_area_weights(in_size, out_size).unwrap();
+            assert_eq!(weights.bounds.len(), out_size, "{case}");
+            let mut units = vec![0u32; weights.kernel_size];
+            for (output, bound) in weights.bounds.iter().enumerate() {
+                let first = output * in_size;
+                assert_eq!(bound.start, first / out_size, "{case} row {output} start");
+                units.fill(0);
+                for unit in first..first + in_size {
+                    units[unit / out_size - bound.start] += 1;
+                }
+                let size = units.iter().take_while(|&&count| count != 0).count();
+                assert_eq!(bound.size, size, "{case} row {output} size");
+                let row = &weights.weights[output * weights.aligned_size..][..weights.kernel_size];
+                for (tap, (&weight, &count)) in row.iter().zip(&units).enumerate() {
+                    let expected = count as f32 / in_size as f32;
+                    assert!(
+                        (weight - expected).abs() < 1e-6,
+                        "{case} row {output} tap {tap}: {weight} != {expected}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exact_area_weights_take_whole_blocks_and_split_shared_pixels() {
+        let weights: FilterWeights<f32> = u8::make_area_weights(32, 8).unwrap();
+        assert_eq!(weights.kernel_size, 4);
+        assert_taps(&weights, 0, 0, &[0.25; 4]);
+        assert_taps(&weights, 1, 4, &[0.25; 4]);
+        assert_taps(&weights, 7, 28, &[0.25; 4]);
+
+        let weights: FilterWeights<f64> = f32::make_area_weights(7, 3).unwrap();
+        assert_eq!(weights.kernel_size, 4);
+        let rows: [(usize, [f64; 3]); 3] = [
+            (0, [3.0, 3.0, 1.0]),
+            (2, [2.0, 3.0, 2.0]),
+            (4, [1.0, 3.0, 3.0]),
+        ];
+        for (output, (start, sevenths)) in rows.into_iter().enumerate() {
+            assert_eq!(weights.bounds[output], FilterBounds::new(start, 3));
+            for (tap, share) in sevenths.into_iter().enumerate() {
+                let weight = weights.weights[output * weights.aligned_size + tap];
+                assert!(
+                    (weight - share / 7.0).abs() < 1e-15,
+                    "row {output} tap {tap}"
+                );
+            }
+        }
     }
 }

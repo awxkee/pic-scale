@@ -169,6 +169,61 @@ fn neon_i8mm_rgba_q7_scalar() {
     );
 }
 
+#[cfg(feature = "rdm")]
+#[test]
+fn rgba_prefers_rdm_only_for_repeating_four_to_three() {
+    use crate::convolution::{ConvolutionOptions, HorizontalFilterPass};
+    use crate::math::WeightsGenerator;
+    use crate::{ImageSize, ImageStore, ResamplingFunction, ThreadingPolicy, WorkloadStrategy};
+
+    if !available() || !std::arch::is_aarch64_feature_detected!("rdm") {
+        return;
+    }
+    for (sw, dw, irregular) in [
+        (256, 192, false),
+        (256, 192, true),
+        (256, 191, false),
+        (512, 192, false),
+        (128, 96, false),
+        (5, 3, false),
+    ] {
+        let mut weights = u8::make_weights(ResamplingFunction::MitchellNetravalli, sw, dw).unwrap();
+        if irregular {
+            // Break every possible 64-pixel run without introducing single taps.
+            weights.replayed_phases = None;
+            for bounds in weights.bounds.iter_mut().step_by(32) {
+                bounds.size = 2;
+            }
+        }
+        let options = ConvolutionOptions {
+            workload_strategy: WorkloadStrategy::PreferSpeed,
+            bit_depth: 8,
+            src_size: ImageSize::new(sw, 4),
+            dst_size: ImageSize::new(dw, 4),
+        };
+        let q15 = weights.numerical_approximation_i16::<15>(0);
+        let q7 = weights.numerical_approximation_q0_7(0);
+        let plan = ImageStore::<u8, 4>::horizontal_plan(weights, ThreadingPolicy::Single, options);
+        let src: Vec<_> = (0..sw * 16).map(|i| (i * 217 + i / 13) as u8).collect();
+        let mut actual = vec![0; dw * 16];
+        plan.run_on_4_rows(&src, sw * 4, &mut actual, dw * 4, 8);
+
+        // Compare against the ordinary row kernels with unpadded weights.
+        let mut expected = vec![0; actual.len()];
+        for (row, out) in src
+            .chunks_exact(sw * 4)
+            .zip(expected.chunks_exact_mut(dw * 4))
+        {
+            if (sw, dw, irregular) == (256, 192, false) {
+                super::convolve_horizontal_rgba_neon_row_i16(row, out, &q15, 8);
+            } else {
+                convolve_horizontal_rgba_neon_row_dot(row, out, &q7, 8);
+            }
+        }
+        assert_eq!(actual, expected, "{sw}->{dw}, irregular={irregular}");
+    }
+}
+
 #[test]
 fn neon_i8mm_vertical_q7_scalar() {
     if !available() {

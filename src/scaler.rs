@@ -56,6 +56,9 @@ pub struct Scaler {
     pub workload_strategy: WorkloadStrategy,
     pub(crate) multi_step_upscaling: bool,
     pub(crate) supersampling: bool,
+    /// Takes the weights of the exact area average in place of `function`.
+    /// Only the first pass of supersampling sets it.
+    pub(crate) exact_area: bool,
 }
 
 /// Defines execution hint about preferred strategy
@@ -80,6 +83,7 @@ impl Scaler {
             workload_strategy: WorkloadStrategy::default(),
             multi_step_upscaling: false,
             supersampling: false,
+            exact_area: false,
         }
     }
 
@@ -123,11 +127,6 @@ impl Scaler {
     /// This keeps the quality filter in its optimal range while the cheap
     /// pre-filter handles the heavy lifting.
     ///
-    /// The pre-filter is chosen automatically based on the downscale ratio:
-    /// - **≥ 4×**: [`ResamplingFunction::Nearest`] — fastest, no blending.
-    /// - **3–4×**: [`ResamplingFunction::Box`] (area average) — slightly
-    ///   higher quality than nearest for non-integer ratios.
-    ///
     /// Has no effect on upscaling or on [`ResamplingFunction::Nearest`],
     /// which is always single-pass.
     pub fn set_supersampling(&mut self, value: bool) -> Self {
@@ -137,6 +136,19 @@ impl Scaler {
 }
 
 impl Scaler {
+    /// Weights for one axis of this scaler.
+    pub(crate) fn make_weights<T: WeightsGenerator<W>, W>(
+        &self,
+        in_size: usize,
+        out_size: usize,
+    ) -> Result<crate::filter_weights::FilterWeights<W>, PicScaleError> {
+        if self.exact_area {
+            T::make_area_weights(in_size, out_size)
+        } else {
+            T::make_weights(self.function, in_size, out_size)
+        }
+    }
+
     pub(crate) fn build_single_step_plan<
         T: Clone + Copy + Debug + Send + Sync + Default + WeightsGenerator<W> + 'static,
         W,
@@ -176,7 +188,7 @@ impl Scaler {
 
         let vertical_plan = if should_do_vertical {
             let vertical_filters =
-                T::make_weights(self.function, source_size.height, destination_size.height)?;
+                self.make_weights::<T, W>(source_size.height, destination_size.height)?;
             vertical_taps = vertical_filters.kernel_size;
             Some(ImageStore::<T, N>::vertical_plan(
                 vertical_filters,
@@ -189,7 +201,7 @@ impl Scaler {
 
         let horizontal_plan = if should_do_horizontal {
             let horizontal_filters =
-                T::make_weights(self.function, source_size.width, destination_size.width)?;
+                self.make_weights::<T, W>(source_size.width, destination_size.width)?;
             horizontal_taps = horizontal_filters.kernel_size;
             Some(ImageStore::<T, N>::horizontal_plan(
                 horizontal_filters,
@@ -1345,8 +1357,9 @@ mod tests {
 
     #[test]
     fn single_worker_rgba8_two_axis_plans_stream() {
-        let source_size = ImageSize::new(13, 11);
-        let target_size = ImageSize::new(7, 9);
+        // Shrinks mostly in height, so the columns are filtered first.
+        let source_size = ImageSize::new(11, 13);
+        let target_size = ImageSize::new(9, 7);
         let source_stride = source_size.width * 4 + 5;
         let source_len = (source_size.height - 1) * source_stride + source_size.width * 4;
         let pixels: Vec<u8> = (0..source_len).map(|i| (19 * i + i / 3) as u8).collect();

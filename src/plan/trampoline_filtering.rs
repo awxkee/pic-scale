@@ -58,6 +58,17 @@ pub(crate) fn prefers_horizontal_first<T, const N: usize>(
     {
         return true;
     }
+    let (src_width, src_height) = (source_size.width as f64, source_size.height as f64);
+    let (dst_width, dst_height) = (target_size.width as f64, target_size.height as f64);
+    if let Some([horizontal, vertical]) = measured_costs::<T, N>() {
+        let horizontal = horizontal.pixel + horizontal.tap * horizontal_taps as f64;
+        let vertical = vertical.pixel + vertical.tap * vertical_taps as f64;
+        let vertical_first =
+            src_width * dst_height * vertical + dst_width * dst_height * horizontal;
+        let horizontal_first =
+            dst_width * src_height * horizontal + dst_width * dst_height * vertical;
+        return horizontal_first < vertical_first;
+    }
     const HORIZONTAL_PIXEL_COST: f64 = 32.;
     // Switching is only worth it for a clear win.
     const REQUIRED_GAIN: f64 = 0.9;
@@ -69,11 +80,54 @@ pub(crate) fn prefers_horizontal_first<T, const N: usize>(
     } else {
         channels * (1. + horizontal_taps as f64)
     };
-    let (src_width, src_height) = (source_size.width as f64, source_size.height as f64);
-    let (dst_width, dst_height) = (target_size.width as f64, target_size.height as f64);
     let vertical_first = src_width * dst_height * vertical + dst_width * dst_height * horizontal;
     let horizontal_first = dst_width * src_height * horizontal + dst_width * dst_height * vertical;
     horizontal_first < REQUIRED_GAIN * vertical_first
+}
+
+/// What one output pixel of a pass costs: a fixed part and a part for every
+/// tap. Only the ratios between the four numbers of a type matter.
+struct PassCost {
+    pixel: f64,
+    tap: f64,
+}
+
+/// Costs of the horizontal and the vertical pass in picoseconds, fitted to
+/// both orders of 81 source shapes and three filters: on an Apple M3 for
+/// aarch64 and on a Zen 3 with AVX2 for x86_64. They also picked the faster
+/// order more often on larger targets. A type is left out where they did not,
+/// and it keeps the counts below, as do all other types and targets.
+fn measured_costs<T, const N: usize>() -> Option<[PassCost; 2]> {
+    let sample = std::any::type_name::<T>();
+    let (horizontal, vertical) = if cfg!(target_arch = "aarch64") {
+        match (sample, N) {
+            ("u8", 1) => ((85., 41.), (16., 17.)),
+            ("u8", 3) => ((211., 87.), (96., 43.)),
+            ("u8", 4) => ((169., 56.), (80., 61.)),
+            ("u16", 1) => ((53., 40.), (56., 17.)),
+            ("u16", 3) => ((231., 112.), (147., 60.)),
+            ("u16", 4) => ((187., 86.), (151., 83.)),
+            ("f32", 1) => ((93., 56.), (39., 31.)),
+            ("f32", 3) => ((294., 120.), (94., 97.)),
+            ("f32", 4) => ((312., 103.), (70., 133.)),
+            _ => return None,
+        }
+    } else if cfg!(target_arch = "x86_64") {
+        match (sample, N) {
+            ("u8", 3) => ((340., 95.), (118., 56.)),
+            ("u8", 4) => ((275., 79.), (146., 79.)),
+            ("u16", 1) => ((10., 81.), (91., 18.)),
+            ("u16", 3) => ((383., 114.), (157., 67.)),
+            ("u16", 4) => ((340., 94.), (125., 96.)),
+            ("f32", 1) => ((181., 88.), (44., 52.)),
+            ("f32", 3) => ((516., 205.), (75., 161.)),
+            _ => return None,
+        }
+    } else {
+        return None;
+    };
+    let cost = |(pixel, tap)| PassCost { pixel, tap };
+    Some([cost(horizontal), cost(vertical)])
 }
 
 pub(crate) struct TrampolineFiltering<T, const N: usize> {
@@ -584,26 +638,27 @@ mod tests {
             9,
             9
         ));
-        assert!(!prefers_horizontal_first::<u8, 4>(
-            size(4928, 3279),
-            size(1232, 820),
-            24,
-            24
-        ));
-        assert!(!prefers_horizontal_first::<u8, 4>(
-            hd,
-            size(2000, 1125),
-            6,
-            6
-        ));
+        // Measured costs put rows first in some of these, the counts used
+        // without them columns first.
+        let aarch64 = cfg!(target_arch = "aarch64");
+        let measured = aarch64 || cfg!(target_arch = "x86_64");
+        assert_eq!(
+            prefers_horizontal_first::<u8, 4>(size(4928, 3279), size(1232, 820), 24, 24),
+            aarch64
+        );
+        assert_eq!(
+            prefers_horizontal_first::<u8, 4>(hd, size(2000, 1125), 6, 6),
+            measured
+        );
         // Shrinking mostly in width pays off with four channels, not with one.
         let photo = size(4000, 3000);
         let narrow = size(1000, 2000);
         assert!(prefers_horizontal_first::<u8, 4>(photo, narrow, 24, 9));
         assert!(!prefers_horizontal_first::<u8, 1>(photo, narrow, 24, 9));
         // Wider samples only switch when the intermediate image gets smaller.
-        assert!(!prefers_horizontal_first::<u16, 4>(hd, uhd, 6, 6));
-        assert!(!prefers_horizontal_first::<f32, 4>(hd, uhd, 6, 6));
+        // The measured costs let them upscale rows first as well.
+        assert_eq!(prefers_horizontal_first::<u16, 4>(hd, uhd, 6, 6), measured);
+        assert_eq!(prefers_horizontal_first::<f32, 4>(hd, uhd, 6, 6), aarch64);
         assert!(prefers_horizontal_first::<u16, 4>(photo, narrow, 24, 9));
 
         // Sixty rows of a 4000 pixel float source fit no second level cache,
@@ -617,12 +672,10 @@ mod tests {
         assert!(!prefers_horizontal_first::<u16, 4>(
             photo, thumbnail, 60, 60
         ));
-        assert!(!prefers_horizontal_first::<f32, 4>(
-            hd,
-            size(1280, 720),
-            10,
-            10
-        ));
+        assert_eq!(
+            prefers_horizontal_first::<f32, 4>(hd, size(1280, 720), 10, 10),
+            aarch64
+        );
         // The width has to shrink for rows first to shorten the columns' window.
         assert!(!prefers_horizontal_first::<f32, 4>(
             photo,
@@ -775,8 +828,8 @@ mod tests {
         vec![
             (size(13, 9), size(31, 23)),
             (size(16, 11), size(48, 37)),
-            (size(7, 2), size(19, 3)),
-            (size(5, 21), size(17, 70)),
+            (size(7, 1), size(19, 3)),
+            (size(5, 21), size(13, 70)),
             (size(32, 40), size(96, 100)),
             (size(6, 60), size(20, 301)),
         ]
@@ -799,12 +852,13 @@ mod tests {
             0xa5,
             &cases,
         );
+        // With the measured costs one channel filters the last case columns first.
         check::<u8, 1>(
             |s, a, b| s.plan_planar_resampling(a, b).unwrap(),
             bytes,
             8,
             0xa5,
-            &cases,
+            &cases[..cases.len() - 1],
         );
     }
 

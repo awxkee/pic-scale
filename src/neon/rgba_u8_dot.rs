@@ -68,233 +68,51 @@ fn convolve_horizontal_rgba_neon_rows_4_u8_impl_dot(
     filter_weights: &FilterWeights<i8>,
 ) {
     unsafe {
-        const CN: usize = 4;
+        let transpose = vld1q_u8([0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15].as_ptr());
 
-        let rnd_const: i32 = 1 << (7 - 1);
-        let init = vdupq_n_s32(rnd_const);
-
-        let (row0_ref, rest) = dst.split_at_mut(dst_stride);
-        let (row1_ref, rest) = rest.split_at_mut(dst_stride);
-        let (row2_ref, row3_ref) = rest.split_at_mut(dst_stride);
-
-        let iter_row0 = row0_ref.as_chunks_mut::<CN>().0;
-        let iter_row1 = row1_ref.as_chunks_mut::<CN>().0;
-        let iter_row2 = row2_ref.as_chunks_mut::<CN>().0;
-        let iter_row3 = row3_ref.as_chunks_mut::<CN>().0;
-
-        let tbl: [u8; 16] = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15];
-        let v_tbl = vld1q_u8(tbl.as_ptr());
-        let v_weights = vreinterpretq_u8_u32(vdupq_n_u32(u32::from_ne_bytes([0, 1, 2, 3])));
-        let v_weights_hi = vreinterpretq_u8_u32(vdupq_n_u32(u32::from_ne_bytes([4, 5, 6, 7])));
-        let v_weights_hi2 = vreinterpretq_u8_u32(vdupq_n_u32(u32::from_ne_bytes([8, 9, 10, 11])));
-        let v_weights_hi3 = vreinterpretq_u8_u32(vdupq_n_u32(u32::from_ne_bytes([12, 13, 14, 15])));
-
-        for (((((chunk0, chunk1), chunk2), chunk3), &bounds), weights) in iter_row0
+        let (row0, rest) = dst.split_at_mut(dst_stride);
+        let (row1, rest) = rest.split_at_mut(dst_stride);
+        let (row2, row3) = rest.split_at_mut(dst_stride);
+        let outputs = row0
+            .as_chunks_mut::<4>()
+            .0
             .iter_mut()
-            .zip(iter_row1.iter_mut())
-            .zip(iter_row2.iter_mut())
-            .zip(iter_row3.iter_mut())
-            .zip(filter_weights.bounds.iter())
-            .zip(
-                filter_weights
-                    .weights
-                    .chunks_exact(filter_weights.aligned_size),
-            )
-        {
-            let mut jx = 0usize;
-            let mut store_0 = init;
-            let mut store_1 = init;
-            let mut store_2 = init;
-            let mut store_3 = init;
-
-            let bounds_size = bounds.size;
-
-            let src0 = src;
-            let src1 = src0.get_unchecked(src_stride..);
-            let src2 = src1.get_unchecked(src_stride..);
-            let src3 = src2.get_unchecked(src_stride..);
-
-            while jx + 16 <= bounds_size {
-                let bounds_start = bounds.start + jx;
-                let w_ptr = weights.get_unchecked(jx..);
-                let weights = vreinterpretq_s8_s16(vld1q_s16(w_ptr.as_ptr().cast()));
-                let w0 = vqtbl1q_s8(weights, v_weights);
-                let w1 = vqtbl1q_s8(weights, v_weights_hi);
-                let w2 = vqtbl1q_s8(weights, v_weights_hi2);
-                let w3 = vqtbl1q_s8(weights, v_weights_hi3);
-
-                let rgba_pixel0 = vld1q_u8(src0.get_unchecked((bounds_start * CN)..).as_ptr());
-                let rgba_pixel1 = vld1q_u8(src1.get_unchecked((bounds_start * CN)..).as_ptr());
-                let rgba_pixel2 = vld1q_u8(src2.get_unchecked((bounds_start * CN)..).as_ptr());
-                let rgba_pixel3 = vld1q_u8(src3.get_unchecked((bounds_start * CN)..).as_ptr());
-
-                store_0 = vusdotq_s32(store_0, vqtbl1q_u8(rgba_pixel0, v_tbl), w0);
-                store_1 = vusdotq_s32(store_1, vqtbl1q_u8(rgba_pixel1, v_tbl), w0);
-                store_2 = vusdotq_s32(store_2, vqtbl1q_u8(rgba_pixel2, v_tbl), w0);
-                store_3 = vusdotq_s32(store_3, vqtbl1q_u8(rgba_pixel3, v_tbl), w0);
-
-                let rgba_pixel0 = vld1q_u8(src0.get_unchecked((bounds_start * CN) + 16..).as_ptr());
-                let rgba_pixel1 = vld1q_u8(src1.get_unchecked((bounds_start * CN) + 16..).as_ptr());
-                let rgba_pixel2 = vld1q_u8(src2.get_unchecked((bounds_start * CN) + 16..).as_ptr());
-                let rgba_pixel3 = vld1q_u8(src3.get_unchecked((bounds_start * CN) + 16..).as_ptr());
-
-                store_0 = vusdotq_s32(store_0, vqtbl1q_u8(rgba_pixel0, v_tbl), w1);
-                store_1 = vusdotq_s32(store_1, vqtbl1q_u8(rgba_pixel1, v_tbl), w1);
-                store_2 = vusdotq_s32(store_2, vqtbl1q_u8(rgba_pixel2, v_tbl), w1);
-                store_3 = vusdotq_s32(store_3, vqtbl1q_u8(rgba_pixel3, v_tbl), w1);
-
-                let rgba_pixel0 = vld1q_u8(src0.get_unchecked((bounds_start * CN) + 32..).as_ptr());
-                let rgba_pixel1 = vld1q_u8(src1.get_unchecked((bounds_start * CN) + 32..).as_ptr());
-                let rgba_pixel2 = vld1q_u8(src2.get_unchecked((bounds_start * CN) + 32..).as_ptr());
-                let rgba_pixel3 = vld1q_u8(src3.get_unchecked((bounds_start * CN) + 32..).as_ptr());
-
-                store_0 = vusdotq_s32(store_0, vqtbl1q_u8(rgba_pixel0, v_tbl), w2);
-                store_1 = vusdotq_s32(store_1, vqtbl1q_u8(rgba_pixel1, v_tbl), w2);
-                store_2 = vusdotq_s32(store_2, vqtbl1q_u8(rgba_pixel2, v_tbl), w2);
-                store_3 = vusdotq_s32(store_3, vqtbl1q_u8(rgba_pixel3, v_tbl), w2);
-
-                let rgba_pixel0 = vld1q_u8(src0.get_unchecked((bounds_start * CN) + 48..).as_ptr());
-                let rgba_pixel1 = vld1q_u8(src1.get_unchecked((bounds_start * CN) + 48..).as_ptr());
-                let rgba_pixel2 = vld1q_u8(src2.get_unchecked((bounds_start * CN) + 48..).as_ptr());
-                let rgba_pixel3 = vld1q_u8(src3.get_unchecked((bounds_start * CN) + 48..).as_ptr());
-
-                store_0 = vusdotq_s32(store_0, vqtbl1q_u8(rgba_pixel0, v_tbl), w3);
-                store_1 = vusdotq_s32(store_1, vqtbl1q_u8(rgba_pixel1, v_tbl), w3);
-                store_2 = vusdotq_s32(store_2, vqtbl1q_u8(rgba_pixel2, v_tbl), w3);
-                store_3 = vusdotq_s32(store_3, vqtbl1q_u8(rgba_pixel3, v_tbl), w3);
-
-                jx += 16;
+            .zip(row1.as_chunks_mut::<4>().0)
+            .zip(row2.as_chunks_mut::<4>().0)
+            .zip(row3.as_chunks_mut::<4>().0);
+        for (((((a, b), c), d), bounds), weights) in outputs.zip(filter_weights.bounds.iter()).zip(
+            filter_weights
+                .weights
+                .chunks_exact(filter_weights.aligned_size),
+        ) {
+            let (groups, tail) = weights[..bounds.size].as_chunks::<4>();
+            // USDOT accumulates Q7 products. Apply the rounding bias when narrowing.
+            let mut acc = [vdupq_n_s32(0); 4];
+            for (i, group) in groups.iter().enumerate() {
+                let w = vreinterpretq_s8_s32(vld1q_dup_s32(group.as_ptr().cast()));
+                let x = 4 * bounds.start + 16 * i;
+                for (r, sum) in acc.iter_mut().enumerate() {
+                    let input = vld1q_u8(src.as_ptr().add(r * src_stride + x));
+                    *sum = vusdotq_s32(*sum, vqtbl1q_u8(input, transpose), w);
+                }
             }
-
-            while jx + 8 <= bounds_size {
-                let bounds_start = bounds.start + jx;
-                let w_ptr = weights.get_unchecked(jx..);
-                let weights = vcombine_s8(vld1_s8(w_ptr.as_ptr().cast()), vdup_n_s8(0));
-                let w0 = vqtbl1q_s8(weights, v_weights);
-                let w1 = vqtbl1q_s8(weights, v_weights_hi);
-
-                let rgba_pixel0 = vld1q_u8(src0.get_unchecked((bounds_start * CN)..).as_ptr());
-                let rgba_pixel1 = vld1q_u8(src1.get_unchecked((bounds_start * CN)..).as_ptr());
-                let rgba_pixel2 = vld1q_u8(src2.get_unchecked((bounds_start * CN)..).as_ptr());
-                let rgba_pixel3 = vld1q_u8(src3.get_unchecked((bounds_start * CN)..).as_ptr());
-
-                store_0 = vusdotq_s32(store_0, vqtbl1q_u8(rgba_pixel0, v_tbl), w0);
-                store_1 = vusdotq_s32(store_1, vqtbl1q_u8(rgba_pixel1, v_tbl), w0);
-                store_2 = vusdotq_s32(store_2, vqtbl1q_u8(rgba_pixel2, v_tbl), w0);
-                store_3 = vusdotq_s32(store_3, vqtbl1q_u8(rgba_pixel3, v_tbl), w0);
-
-                let rgba_pixel0 = vld1q_u8(src0.get_unchecked((bounds_start * CN) + 16..).as_ptr());
-                let rgba_pixel1 = vld1q_u8(src1.get_unchecked((bounds_start * CN) + 16..).as_ptr());
-                let rgba_pixel2 = vld1q_u8(src2.get_unchecked((bounds_start * CN) + 16..).as_ptr());
-                let rgba_pixel3 = vld1q_u8(src3.get_unchecked((bounds_start * CN) + 16..).as_ptr());
-
-                store_0 = vusdotq_s32(store_0, vqtbl1q_u8(rgba_pixel0, v_tbl), w1);
-                store_1 = vusdotq_s32(store_1, vqtbl1q_u8(rgba_pixel1, v_tbl), w1);
-                store_2 = vusdotq_s32(store_2, vqtbl1q_u8(rgba_pixel2, v_tbl), w1);
-                store_3 = vusdotq_s32(store_3, vqtbl1q_u8(rgba_pixel3, v_tbl), w1);
-
-                jx += 8;
+            // Only rows narrower than the padded window need this tail.
+            for (i, &weight) in tail.iter().enumerate() {
+                let w = vdupq_n_s8(weight);
+                let x = 4 * (bounds.start + groups.len() * 4 + i);
+                for (r, sum) in acc.iter_mut().enumerate() {
+                    let input = load_4b_as_u8x16(src.get_unchecked(r * src_stride + x..));
+                    *sum = vusdotq_s32(*sum, vqtbl1q_u8(input, transpose), w);
+                }
             }
-
-            while jx + 4 <= bounds_size {
-                let bounds_start = bounds.start + jx;
-                let w_ptr = weights.get_unchecked(jx..);
-                let mut v_weight = vreinterpretq_s8_s32(vld1q_lane_s32::<0>(
-                    w_ptr.as_ptr().cast(),
-                    vdupq_n_s32(0),
-                ));
-                v_weight = vqtbl1q_s8(v_weight, v_weights);
-
-                let rgba_pixel0 = vld1q_u8(src0.get_unchecked((bounds_start * CN)..).as_ptr());
-                let rgba_pixel1 = vld1q_u8(src1.get_unchecked((bounds_start * CN)..).as_ptr());
-                let rgba_pixel2 = vld1q_u8(src2.get_unchecked((bounds_start * CN)..).as_ptr());
-                let rgba_pixel3 = vld1q_u8(src3.get_unchecked((bounds_start * CN)..).as_ptr());
-
-                store_0 = vusdotq_s32(store_0, vqtbl1q_u8(rgba_pixel0, v_tbl), v_weight);
-                store_1 = vusdotq_s32(store_1, vqtbl1q_u8(rgba_pixel1, v_tbl), v_weight);
-                store_2 = vusdotq_s32(store_2, vqtbl1q_u8(rgba_pixel2, v_tbl), v_weight);
-                store_3 = vusdotq_s32(store_3, vqtbl1q_u8(rgba_pixel3, v_tbl), v_weight);
-                jx += 4;
-            }
-
-            while jx + 2 <= bounds_size {
-                let w_ptr = weights.get_unchecked(jx..);
-                let bounds_start = bounds.start + jx;
-                let mut v_weight = vreinterpretq_s8_s16(vld1q_lane_s16::<0>(
-                    w_ptr.as_ptr().cast(),
-                    vdupq_n_s16(0),
-                ));
-                v_weight = vqtbl1q_s8(v_weight, v_weights);
-
-                let rgba_pixel0 = vld1_u8(src0.get_unchecked((bounds_start * CN)..).as_ptr());
-                let rgba_pixel1 = vld1_u8(src1.get_unchecked((bounds_start * CN)..).as_ptr());
-                let rgba_pixel2 = vld1_u8(src2.get_unchecked((bounds_start * CN)..).as_ptr());
-                let rgba_pixel3 = vld1_u8(src3.get_unchecked((bounds_start * CN)..).as_ptr());
-
-                store_0 = vusdotq_s32(
-                    store_0,
-                    vqtbl1q_u8(vcombine_u8(rgba_pixel0, vdup_n_u8(0)), v_tbl),
-                    v_weight,
-                );
-                store_1 = vusdotq_s32(
-                    store_1,
-                    vqtbl1q_u8(vcombine_u8(rgba_pixel1, vdup_n_u8(0)), v_tbl),
-                    v_weight,
-                );
-                store_2 = vusdotq_s32(
-                    store_2,
-                    vqtbl1q_u8(vcombine_u8(rgba_pixel2, vdup_n_u8(0)), v_tbl),
-                    v_weight,
-                );
-                store_3 = vusdotq_s32(
-                    store_3,
-                    vqtbl1q_u8(vcombine_u8(rgba_pixel3, vdup_n_u8(0)), v_tbl),
-                    v_weight,
-                );
-                jx += 2;
-            }
-
-            while jx < bounds_size {
-                let w_ptr = weights.get_unchecked(jx..);
-                let bounds_start = bounds.start + jx;
-                let weight0 = vld1q_dup_s8(w_ptr.as_ptr());
-
-                let rgba_pixel0 = load_4b_as_u8x16(src0.get_unchecked((bounds_start * CN)..));
-                let rgba_pixel1 = load_4b_as_u8x16(src1.get_unchecked((bounds_start * CN)..));
-                let rgba_pixel2 = load_4b_as_u8x16(src2.get_unchecked((bounds_start * CN)..));
-                let rgba_pixel3 = load_4b_as_u8x16(src3.get_unchecked((bounds_start * CN)..));
-
-                store_0 = vusdotq_s32(store_0, vqtbl1q_u8(rgba_pixel0, v_tbl), weight0);
-                store_1 = vusdotq_s32(store_1, vqtbl1q_u8(rgba_pixel1, v_tbl), weight0);
-                store_2 = vusdotq_s32(store_2, vqtbl1q_u8(rgba_pixel2, v_tbl), weight0);
-                store_3 = vusdotq_s32(store_3, vqtbl1q_u8(rgba_pixel3, v_tbl), weight0);
-                jx += 1;
-            }
-
-            let store_16_0 = vqshrun_n_s32::<7>(store_0);
-            let store_16_1 = vqshrun_n_s32::<7>(store_1);
-            let store_16_2 = vqshrun_n_s32::<7>(store_2);
-            let store_16_3 = vqshrun_n_s32::<7>(store_3);
-
-            let store_16_8_0 = vqmovn_u16(vcombine_u16(store_16_0, store_16_1));
-            let store_16_8_1 = vqmovn_u16(vcombine_u16(store_16_2, store_16_3));
-
-            vst1_lane_u32::<0>(
-                chunk0.as_mut_ptr().cast(),
-                vreinterpret_u32_u8(store_16_8_0),
-            );
-            vst1_lane_u32::<1>(
-                chunk1.as_mut_ptr().cast(),
-                vreinterpret_u32_u8(store_16_8_0),
-            );
-            vst1_lane_u32::<0>(
-                chunk2.as_mut_ptr().cast(),
-                vreinterpret_u32_u8(store_16_8_1),
-            );
-            vst1_lane_u32::<1>(
-                chunk3.as_mut_ptr().cast(),
-                vreinterpret_u32_u8(store_16_8_1),
-            );
+            let ab = vqrshrun_high_n_s32::<7>(vqrshrun_n_s32::<7>(acc[0]), acc[1]);
+            let cd = vqrshrun_high_n_s32::<7>(vqrshrun_n_s32::<7>(acc[2]), acc[3]);
+            let lo = vreinterpret_u32_u8(vqmovn_u16(ab));
+            let hi = vreinterpret_u32_u8(vqmovn_u16(cd));
+            vst1_lane_u32::<0>(a.as_mut_ptr().cast(), lo);
+            vst1_lane_u32::<1>(b.as_mut_ptr().cast(), lo);
+            vst1_lane_u32::<0>(c.as_mut_ptr().cast(), hi);
+            vst1_lane_u32::<1>(d.as_mut_ptr().cast(), hi);
         }
     }
 }
