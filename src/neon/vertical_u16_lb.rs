@@ -29,68 +29,32 @@
 use crate::filter_weights::FilterBounds;
 use std::arch::aarch64::*;
 
-#[inline]
+#[inline(never)]
 #[target_feature(enable = "neon")]
-fn convolve_4tap_16(
-    dst: &mut [u16; 16],
+fn convolve_fixed_16<const TAPS: usize>(
+    chunks: &mut [[u16; 16]],
     bounds: &FilterBounds,
     src: &[u16],
     src_stride: usize,
-    weights: int16x4_t,
-    initial_store: int32x4_t,
-    v_max_colors: uint16x8_t,
-    v_dx: usize,
-) {
-    let mut store0 = initial_store;
-    let mut store1 = initial_store;
-    let mut store2 = initial_store;
-    let mut store3 = initial_store;
-
-    unsafe {
-        let src0 = src.get_unchecked((src_stride * bounds.start + v_dx)..);
-        let r0 = vreinterpretq_s16_u16(vld1q_u16(src0.as_ptr()));
-        let r1 = vreinterpretq_s16_u16(vld1q_u16(src0.get_unchecked(8..).as_ptr()));
-        store0 = vmlal_lane_s16::<0>(store0, vget_low_s16(r0), weights);
-        store1 = vmlal_high_lane_s16::<0>(store1, r0, weights);
-        store2 = vmlal_lane_s16::<0>(store2, vget_low_s16(r1), weights);
-        store3 = vmlal_high_lane_s16::<0>(store3, r1, weights);
-
-        let src1 = src.get_unchecked((src_stride * (bounds.start + 1) + v_dx)..);
-        let r0 = vreinterpretq_s16_u16(vld1q_u16(src1.as_ptr()));
-        let r1 = vreinterpretq_s16_u16(vld1q_u16(src1.get_unchecked(8..).as_ptr()));
-        store0 = vmlal_lane_s16::<1>(store0, vget_low_s16(r0), weights);
-        store1 = vmlal_high_lane_s16::<1>(store1, r0, weights);
-        store2 = vmlal_lane_s16::<1>(store2, vget_low_s16(r1), weights);
-        store3 = vmlal_high_lane_s16::<1>(store3, r1, weights);
-
-        let src2 = src.get_unchecked((src_stride * (bounds.start + 2) + v_dx)..);
-        let r0 = vreinterpretq_s16_u16(vld1q_u16(src2.as_ptr()));
-        let r1 = vreinterpretq_s16_u16(vld1q_u16(src2.get_unchecked(8..).as_ptr()));
-        store0 = vmlal_lane_s16::<2>(store0, vget_low_s16(r0), weights);
-        store1 = vmlal_high_lane_s16::<2>(store1, r0, weights);
-        store2 = vmlal_lane_s16::<2>(store2, vget_low_s16(r1), weights);
-        store3 = vmlal_high_lane_s16::<2>(store3, r1, weights);
-
-        let src3 = src.get_unchecked((src_stride * (bounds.start + 3) + v_dx)..);
-        let r0 = vreinterpretq_s16_u16(vld1q_u16(src3.as_ptr()));
-        let r1 = vreinterpretq_s16_u16(vld1q_u16(src3.get_unchecked(8..).as_ptr()));
-        store0 = vmlal_lane_s16::<3>(store0, vget_low_s16(r0), weights);
-        store1 = vmlal_high_lane_s16::<3>(store1, r0, weights);
-        store2 = vmlal_lane_s16::<3>(store2, vget_low_s16(r1), weights);
-        store3 = vmlal_high_lane_s16::<3>(store3, r1, weights);
+    weights: &[i16],
+    bit_depth: u32,
+    cx: usize,
+) -> usize {
+    let max = vdupq_n_u16(((1u32 << bit_depth) - 1) as u16);
+    let round = vdupq_n_s32(crate::support::ROUNDING_CONST);
+    let weights = weights.first_chunk::<TAPS>().unwrap();
+    let base = bounds.start * src_stride + cx;
+    for (x, dst) in chunks.iter_mut().enumerate() {
+        let mut acc = [round; 4];
+        // Each validated input row covers this full 16-sample block.
+        let input = unsafe { src.as_ptr().add(base + 16 * x) };
+        for (j, &weight) in weights.iter().enumerate() {
+            let pixels = load_pair_input(unsafe { input.add(j * src_stride) });
+            accumulate_pair_output(&mut acc, pixels, weight);
+        }
+        store_pair_output(dst.as_mut_ptr(), acc, max);
     }
-
-    let s0 = vqshrun_n_s32::<{ crate::support::PRECISION }>(store0);
-    let s1 = vqshrun_n_s32::<{ crate::support::PRECISION }>(store1);
-    let s2 = vqshrun_n_s32::<{ crate::support::PRECISION }>(store2);
-    let s3 = vqshrun_n_s32::<{ crate::support::PRECISION }>(store3);
-
-    let item0 = vminq_u16(vcombine_u16(s0, s1), v_max_colors);
-    let item1 = vminq_u16(vcombine_u16(s2, s3), v_max_colors);
-    unsafe {
-        vst1q_u16(dst.as_mut_ptr(), item0);
-        vst1q_u16(dst.get_unchecked_mut(8..).as_mut_ptr(), item1);
-    }
+    cx + chunks.len() * 16
 }
 
 #[inline]
@@ -215,24 +179,6 @@ fn convolve_chunks_16(
     let v_max_colors = vdupq_n_u16(max_colors as u16);
 
     let v_px = cx;
-
-    if bounds_size == 4 {
-        let weights4 = unsafe { vld1_s16(weights.as_ptr()) };
-        for (x, dst) in chunks.iter_mut().enumerate() {
-            convolve_4tap_16(
-                dst,
-                bounds,
-                src,
-                src_stride,
-                weights4,
-                initial_store,
-                v_max_colors,
-                v_px + x * 16,
-            );
-            cx += 16;
-        }
-        return cx;
-    }
 
     for (x, dst) in chunks.iter_mut().enumerate() {
         let mut store0 = initial_store;
@@ -531,24 +477,27 @@ pub(crate) fn convolve_column_lb_u16(
 ) {
     unsafe {
         let max_colors = (1u32 << bit_depth) - 1;
-        let mut cx = 0usize;
-
         let bounds_size = bounds.size;
         let weights = &weights[..bounds_size];
 
         const PRECISION: i32 = 15;
         const ROUNDING: i32 = 1 << (PRECISION - 1);
 
-        cx = convolve_chunks_16(
-            dst.as_chunks_mut::<16>().0,
-            bounds,
-            src,
-            src_stride,
-            weights,
-            bit_depth,
-            cx,
-        );
-        let mut rem = dst.as_chunks_mut::<16>().1;
+        let kernel = match bounds.size {
+            2 => convolve_fixed_16::<2>,
+            3 => convolve_fixed_16::<3>,
+            4 => convolve_fixed_16::<4>,
+            5 => convolve_fixed_16::<5>,
+            6 => convolve_fixed_16::<6>,
+            7 => convolve_fixed_16::<7>,
+            8 => convolve_fixed_16::<8>,
+            9 => convolve_fixed_16::<9>,
+            10 => convolve_fixed_16::<10>,
+            11 => convolve_fixed_16::<11>,
+            _ => convolve_chunks_16,
+        };
+        let (chunks, mut rem) = dst.as_chunks_mut::<16>();
+        let mut cx = kernel(chunks, bounds, src, src_stride, weights, bit_depth, 0);
         cx = convolve_chunks_8(
             rem.as_chunks_mut::<8>().0,
             bounds,
@@ -590,7 +539,6 @@ pub(crate) fn convolve_column_lb_u16(
     }
 }
 
-#[cfg(feature = "rdm")]
 #[inline(always)]
 fn accumulate_pair_output(acc: &mut [int32x4_t; 4], input: [int16x8_t; 2], weight: i16) {
     unsafe {
@@ -602,7 +550,6 @@ fn accumulate_pair_output(acc: &mut [int32x4_t; 4], input: [int16x8_t; 2], weigh
     }
 }
 
-#[cfg(feature = "rdm")]
 #[inline(always)]
 fn load_pair_input(src: *const u16) -> [int16x8_t; 2] {
     unsafe {
@@ -613,7 +560,6 @@ fn load_pair_input(src: *const u16) -> [int16x8_t; 2] {
     }
 }
 
-#[cfg(feature = "rdm")]
 #[inline(always)]
 fn store_pair_output(dst: *mut u16, acc: [int32x4_t; 4], max: uint16x8_t) {
     use crate::support::PRECISION;
@@ -668,6 +614,37 @@ pub(crate) fn convolve_column_lb_u16_pair(
             }
             store_pair_output(first.as_mut_ptr().add(x), a, max);
             store_pair_output(second.as_mut_ptr().add(x), b, max);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_vertical_matches_scalar_across_blocks_and_tails() {
+        for taps in 1..=13 {
+            let bounds = FilterBounds::new(1, taps);
+            let weights: Vec<_> = (0..taps).map(|i| (i * 8369 + 18321) as i16).collect();
+            for width in [15, 16, 17, 31, 32, 33, 63] {
+                let stride = width + 3;
+                for depth in [10, 12] {
+                    let max = (1 << depth) - 1;
+                    let src: Vec<_> = (0..stride * taps + width)
+                        .map(|i| (i * 2137 + i / 11) as u16 & max)
+                        .collect();
+                    let mut out = vec![0; width];
+                    convolve_column_lb_u16(width, &bounds, &src, &mut out, stride, &weights, depth);
+                    for (x, &sample) in out.iter().enumerate() {
+                        let mut sum = crate::support::ROUNDING_CONST;
+                        for (j, &w) in weights.iter().enumerate() {
+                            sum += src[(j + 1) * stride + x] as i32 * w as i32;
+                        }
+                        assert_eq!(sample, (sum >> 15).clamp(0, max as i32) as u16);
+                    }
+                }
+            }
         }
     }
 }

@@ -27,7 +27,6 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 use crate::convolution::RowFilter;
-use crate::filter_weights::FilterWeights;
 use crate::{ImageStore, ImageStoreMut, ThreadingPolicy};
 #[cfg(feature = "threading")]
 use novtb::{ParallelZonedIterator, TbSliceMut};
@@ -39,13 +38,12 @@ pub(crate) struct HorizontalFiltering<T, F, const N: usize> {
             src_stride: usize,
             dst: &mut [T],
             dst_stride: usize,
-            filter_weights: &FilterWeights<F>,
+            filter_weights: &F,
             bit_depth: u32,
         ),
     >,
-    pub(crate) filter_row:
-        fn(src: &[T], dst: &mut [T], filter_weights: &FilterWeights<F>, bit_depth: u32),
-    pub(crate) filter_weights: FilterWeights<F>,
+    pub(crate) filter_row: fn(src: &[T], dst: &mut [T], filter_weights: &F, bit_depth: u32),
+    pub(crate) filter_weights: F,
     pub(crate) _threading_policy: ThreadingPolicy,
 }
 
@@ -171,6 +169,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::filter_weights::FilterWeights;
     use crate::{ResamplingFunction, Scaler};
 
     #[test]

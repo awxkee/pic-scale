@@ -64,6 +64,10 @@ impl HorizontalFilterPass<u8, f32, 4> for ImageStore<'_, u8, 4> {
         threading_policy: ThreadingPolicy,
         _options: ConvolutionOptions,
     ) -> Arc<dyn RowFilter<u8, 4> + Send + Sync> {
+        #[cfg(all(target_arch = "aarch64", feature = "rdm"))]
+        let mut use_rdm = false;
+        #[cfg(all(target_arch = "x86_64", feature = "avx"))]
+        let mut use_avx2 = false;
         let _scale_factor = _options.src_size.width as f32 / _options.dst_size.width as f32;
         #[allow(clippy::type_complexity)]
         let mut _dispatcher_4_rows: Option<
@@ -84,6 +88,7 @@ impl HorizontalFilterPass<u8, f32, 4> for ImageStore<'_, u8, 4> {
                     // flat colors stay exact up to ~33x, the first one drifts at 36x.
                     #[cfg(feature = "rdm")]
                     if _scale_factor < 24. && std::arch::is_aarch64_feature_detected!("rdm") {
+                        use_rdm = true;
                         _dispatcher_4_rows = Some(convolve_horizontal_rgba_neon_rows_4_u8_i16);
                         _dispatcher_1_row = convolve_horizontal_rgba_neon_row_i16;
                     } else {
@@ -126,6 +131,7 @@ impl HorizontalFilterPass<u8, f32, 4> for ImageStore<'_, u8, 4> {
         {
             let has_avx = std::arch::is_x86_feature_detected!("avx2");
             if has_avx {
+                use_avx2 = true;
                 use crate::avx2::{
                     convolve_horizontal_rgba_avx_row_1, convolve_horizontal_rgba_row_4,
                 };
@@ -154,6 +160,7 @@ impl HorizontalFilterPass<u8, f32, 4> for ImageStore<'_, u8, 4> {
                 && std::arch::is_x86_feature_detected!("avx512bw")
                 && std::arch::is_x86_feature_detected!("avx512vl")
             {
+                use_avx2 = false;
                 use crate::avx512::{
                     convolve_horizontal_rgba_avx512_rows_4,
                     convolve_horizontal_rgba_avx512_rows_4_vnni,
@@ -170,6 +177,7 @@ impl HorizontalFilterPass<u8, f32, 4> for ImageStore<'_, u8, 4> {
             if std::arch::is_x86_feature_detected!("avxvnni")
                 && _options.workload_strategy != crate::WorkloadStrategy::PreferSpeed
             {
+                use_avx2 = false;
                 use crate::avx512::{
                     convolve_horizontal_rgba_vnni_row_1, convolve_horizontal_rgba_vnni_row_4,
                 };
@@ -197,12 +205,22 @@ impl HorizontalFilterPass<u8, f32, 4> for ImageStore<'_, u8, 4> {
         }
         use crate::support::PRECISION;
         let i_weights = filter_weights.numerical_approximation::<i16, PRECISION>(0);
-        Arc::new(HorizontalFiltering {
+        let filter = HorizontalFiltering {
             filter_weights: i_weights,
             filter_4_rows: _dispatcher_4_rows,
             filter_row: _dispatcher_1_row,
             _threading_policy: threading_policy,
-        })
+        };
+        #[cfg(all(target_arch = "aarch64", feature = "rdm"))]
+        if use_rdm && let Some(plan) = periodic_rdm(&filter, _options.src_size.width) {
+            return plan;
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "avx"))]
+        if use_avx2 && let Some(plan) = crate::avx2::periodic_avx2(&filter, _options.src_size.width)
+        {
+            return plan;
+        }
+        Arc::new(filter)
     }
 }
 

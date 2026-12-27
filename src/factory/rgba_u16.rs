@@ -52,12 +52,14 @@ impl HorizontalFilterPass<u16, f32, 4> for ImageStore<'_, u16, 4> {
                     convolve_horizontal_rgba_neon_rows_4_lb_u16,
                     convolve_horizontal_rgba_neon_u16_lb_row,
                 };
-                return Arc::new(HorizontalFiltering {
+                let filter = HorizontalFiltering {
                     filter_weights: approx,
                     filter_4_rows: Some(convolve_horizontal_rgba_neon_rows_4_lb_u16),
                     filter_row: convolve_horizontal_rgba_neon_u16_lb_row,
                     _threading_policy: threading_policy,
-                });
+                };
+                return crate::neon::periodic_u16(&filter, options.src_size.width)
+                    .unwrap_or_else(|| Arc::new(filter));
             }
             #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
             {
@@ -86,12 +88,14 @@ impl HorizontalFilterPass<u16, f32, 4> for ImageStore<'_, u16, 4> {
                             convolve_horizontal_rgba_avx_rows_4_u16,
                             convolve_horizontal_rgba_avx_u16lp_row,
                         };
-                        return Arc::new(HorizontalFiltering {
+                        let filter = HorizontalFiltering {
                             filter_weights: approx,
                             filter_4_rows: Some(convolve_horizontal_rgba_avx_rows_4_u16),
                             filter_row: convolve_horizontal_rgba_avx_u16lp_row,
                             _threading_policy: threading_policy,
-                        });
+                        };
+                        return crate::avx2::periodic_avx2(&filter, options.src_size.width)
+                            .unwrap_or_else(|| Arc::new(filter));
                     }
                 }
                 #[cfg(feature = "sse")]
