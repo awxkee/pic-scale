@@ -55,8 +55,17 @@ impl HorizontalFilterPass<f32, f32, 1> for ImageStore<'_, f32, 1> {
     fn horizontal_plan(
         filter_weights: FilterWeights<f32>,
         threading_policy: ThreadingPolicy,
-        _: ConvolutionOptions,
+        _options: ConvolutionOptions,
     ) -> Arc<dyn RowFilter<f32, 1> + Send + Sync> {
+        #[cfg(any(
+            all(target_arch = "aarch64", feature = "neon"),
+            all(target_arch = "x86_64", feature = "avx")
+        ))]
+        if let Some(plan) =
+            crate::plan::packed::plan_f32(&filter_weights, _options, threading_policy)
+        {
+            return plan;
+        }
         let mut _dispatcher_4_rows: Option<
             fn(&[f32], usize, &mut [f32], usize, &FilterWeights<f32>, u32),
         > = Some(convolve_horizontal_rgba_4_row_f32::<1>);
