@@ -32,7 +32,7 @@ use crate::convolution::{
     ColumnFilter, ConvolutionOptions, HorizontalFilterPass, RowFilter, VerticalConvolutionPass,
 };
 use crate::factory::rgb_u8::vertical_strategy_u8;
-use crate::filter_weights::*;
+use crate::filter_weights::FilterWeights;
 use crate::handler_provider::{handle_fixed_row_u8, handle_fixed_rows_4_u8};
 #[cfg(all(target_arch = "aarch64", feature = "neon",))]
 use crate::neon::*;
@@ -40,21 +40,54 @@ use crate::plan::HorizontalFiltering;
 #[cfg(all(any(target_arch = "x86_64", target_arch = "x86"), feature = "sse"))]
 use crate::sse::{convolve_horizontal_rgba_sse_rows_4, convolve_horizontal_rgba_sse_rows_one};
 use crate::{ImageStore, ThreadingPolicy};
-#[allow(dead_code)]
-use num_traits::AsPrimitive;
 use std::sync::Arc;
 
-#[allow(dead_code)]
-#[derive(Default)]
-pub(crate) struct DefaultWeightsConverterQ7 {}
+// USDOT takes four pixels at a time. At the right edge, move the window
+// left and the weights right so the last load stays inside the row.
+#[cfg(any(test, all(target_arch = "aarch64", feature = "nightly_i8mm")))]
+fn rgba_dot_weights(weights: &FilterWeights<f32>, width: usize) -> FilterWeights<i8> {
+    let mut filter = weights.numerical_approximation_q0_7(4);
+    let taps = filter.aligned_size;
+    let Some(last) = width.checked_sub(taps) else {
+        return filter;
+    };
+    for (bounds, weights) in filter
+        .bounds
+        .iter_mut()
+        .zip(filter.weights.chunks_exact_mut(taps))
+    {
+        if bounds.size == taps {
+            continue;
+        }
+        let shift = bounds.start.saturating_sub(last);
+        if shift != 0 {
+            weights.copy_within(..bounds.size, shift);
+            weights[..shift].fill(0);
+            bounds.start = last;
+        }
+        weights[shift + bounds.size..].fill(0);
+        bounds.size = taps;
+        // Q7 rounding can leave the last padded USDOT group empty. Check
+        // after the edge shift, and leave short kernels on the uniform path.
+        if taps > 16 && weights[taps - 4..] == [0; 4] {
+            bounds.size -= 4;
+        }
+    }
+    filter
+}
 
-#[allow(dead_code)]
-impl WeightsConverter<i8> for DefaultWeightsConverterQ7
-where
-    f64: AsPrimitive<i8>,
-{
-    fn prepare_weights(&self, weights: &FilterWeights<f32>) -> FilterWeights<i8> {
-        weights.numerical_approximation_q0_7(0)
+#[test]
+fn rgba_dot_skips_empty_groups_but_keeps_shifted_edge_weights() {
+    use crate::ResamplingFunction::MitchellNetravalli;
+    use crate::math::WeightsGenerator;
+
+    let weights = u8::make_weights(MitchellNetravalli, 6000, 1440).unwrap();
+    let filter = rgba_dot_weights(&weights, 6000);
+    assert_eq!(filter.aligned_size, 20);
+    assert_eq!(filter.bounds[720].size, 16);
+    assert_eq!(filter.bounds[1439].size, 20);
+    for (bounds, row) in filter.bounds.iter().zip(filter.weights.chunks_exact(20)) {
+        assert!(row[bounds.size..].iter().all(|&w| w == 0));
     }
 }
 
@@ -99,23 +132,6 @@ impl HorizontalFilterPass<u8, f32, 4> for ImageStore<'_, u8, 4> {
                     {
                         _dispatcher_4_rows = Some(convolve_horizontal_rgba_neon_rows_4_u8);
                         _dispatcher_1_row = convolve_horizontal_rgba_neon_row;
-                    }
-                    #[cfg(feature = "nightly_i8mm")]
-                    if _scale_factor < 10.
-                        && std::arch::is_aarch64_feature_detected!("i8mm")
-                        && !filter_weights.has_single_tap()
-                    {
-                        let _dispatcher_4_rows: Option<
-                            fn(&[u8], usize, &mut [u8], usize, &FilterWeights<i8>, u32),
-                        > = Some(convolve_horizontal_rgba_neon_rows_4_u8_dot);
-                        let _dispatcher_1_row = convolve_horizontal_rgba_neon_row_dot;
-                        let i_weights = filter_weights.numerical_approximation_q0_7(0);
-                        return Arc::new(HorizontalFiltering {
-                            filter_weights: i_weights,
-                            filter_4_rows: _dispatcher_4_rows,
-                            filter_row: _dispatcher_1_row,
-                            _threading_policy: threading_policy,
-                        });
                     }
                 }
             }
@@ -204,13 +220,38 @@ impl HorizontalFilterPass<u8, f32, 4> for ImageStore<'_, u8, 4> {
             }
         }
         use crate::support::PRECISION;
-        let i_weights = filter_weights.numerical_approximation::<i16, PRECISION>(0);
-        let filter = HorizontalFiltering {
-            filter_weights: i_weights,
+        let q15 = || HorizontalFiltering {
+            filter_weights: filter_weights.numerical_approximation_i16::<PRECISION>(0),
             filter_4_rows: _dispatcher_4_rows,
             filter_row: _dispatcher_1_row,
             _threading_policy: threading_policy,
         };
+        #[cfg(all(target_arch = "aarch64", feature = "nightly_i8mm"))]
+        if _options.workload_strategy == crate::WorkloadStrategy::PreferSpeed
+            && _scale_factor < 10.
+            && std::arch::is_aarch64_feature_detected!("i8mm")
+            && !filter_weights.has_single_tap()
+        {
+            let width = _options.src_size.width;
+            // The 4:3 RDM kernel shares loads across overlapping windows.
+            // Keep Q7 for other ratios and when the three phases don't repeat.
+            #[cfg(feature = "rdm")]
+            if use_rdm
+                && _options.dst_size.width >= crate::plan::periodic::MIN_WIDTH
+                && width.is_multiple_of(4)
+                && width / 4 * 3 == _options.dst_size.width
+                && let Some(plan) = periodic_rdm(&q15(), width)
+            {
+                return plan;
+            }
+            return Arc::new(HorizontalFiltering {
+                filter_weights: rgba_dot_weights(&filter_weights, width),
+                filter_4_rows: Some(convolve_horizontal_rgba_neon_rows_4_u8_dot),
+                filter_row: convolve_horizontal_rgba_neon_row_dot,
+                _threading_policy: threading_policy,
+            });
+        }
+        let filter = q15();
         #[cfg(all(target_arch = "aarch64", feature = "rdm"))]
         if use_rdm && let Some(plan) = periodic_rdm(&filter, _options.src_size.width) {
             return plan;
