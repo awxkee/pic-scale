@@ -36,6 +36,11 @@ mod multi_step_plan;
 mod nearest_plan;
 mod non_alpha_plan;
 mod noop_plan;
+#[cfg(any(
+    all(target_arch = "aarch64", feature = "neon"),
+    all(target_arch = "x86_64", feature = "avx")
+))]
+pub(crate) mod periodic;
 mod planner;
 mod superresolution;
 mod supersampling;

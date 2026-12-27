@@ -35,6 +35,7 @@ mod alpha_u8;
 mod ar30_utils;
 mod check_alpha;
 mod horizontal_ar30;
+mod periodic;
 mod plane_f32;
 mod plane_f32_f64;
 mod plane_s16_lb;
@@ -78,6 +79,7 @@ pub(crate) use check_alpha::{
 pub(crate) use horizontal_ar30::{
     avx_convolve_horizontal_rgba_rows_4_ar30, avx_convolve_horizontal_rgba_rows_ar30,
 };
+pub(crate) use periodic::periodic_avx2;
 pub(crate) use plane_f32::{
     convolve_horizontal_plane_avx_row_one_f32_default,
     convolve_horizontal_plane_avx_row_one_f32_fma,

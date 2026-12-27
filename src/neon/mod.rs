@@ -45,6 +45,7 @@ mod check_alpha;
 mod convolve_f16;
 #[cfg(all(test, feature = "nightly_i8mm"))]
 mod i8mm_tests;
+mod periodic;
 mod plane_f32;
 mod plane_f32_f64;
 #[cfg(feature = "rdm")]
@@ -148,6 +149,9 @@ pub(crate) use cbcr8_rdm::{
 pub(crate) use check_alpha::{
     neon_has_non_constant_cap_alpha_rgba8, neon_has_non_constant_cap_alpha_rgba16,
 };
+#[cfg(feature = "rdm")]
+pub(crate) use periodic::periodic_rdm;
+pub(crate) use periodic::periodic_u16;
 pub(crate) use plane_f32::convolve_horizontal_plane_neon_row_one;
 pub(crate) use plane_f32::convolve_horizontal_plane_neon_rows_4;
 pub(crate) use plane_f32_f64::{

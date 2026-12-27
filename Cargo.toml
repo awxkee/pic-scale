@@ -4,7 +4,7 @@ exclude = ["picscale", "fuzz", "pic-scale-py", "wasm-fuzz"]
 
 [package]
 name = "pic-scale"
-version = "0.7.18"
+version = "0.7.19"
 edition = "2024"
 description = "High performance image scaling"
 readme = "README.md"

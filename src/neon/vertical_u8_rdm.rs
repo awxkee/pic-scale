@@ -419,58 +419,25 @@ fn convolve_vertical_neon_row_upper(
     src_stride: usize,
     weight: &[i16],
 ) {
-    let mut cx = 0usize;
+    let (chunks, mut rem) = dst.as_chunks_mut::<32>();
+    type Kernel = unsafe fn(&mut [[u8; 32]], &FilterBounds, &[u8], usize, &[i16], usize) -> usize;
+    let kernel: Kernel = match bounds.size {
+        2 => convolve_32_items_unrolled::<2>,
+        3 => convolve_32_items_unrolled::<3>,
+        4 => convolve_32_items_unrolled::<4>,
+        5 => convolve_32_items_unrolled::<5>,
+        6 => convolve_32_items_unrolled::<6>,
+        7 => convolve_32_items_unrolled::<7>,
+        8 => convolve_32_items_unrolled::<8>,
+        9 => convolve_32_items_unrolled::<9>,
+        10 => convolve_32_items_unrolled::<10>,
+        11 => convolve_32_items_unrolled::<11>,
+        12 => convolve_32_items_unrolled::<12>,
+        _ => convolve_32_items,
+    };
+    // SAFETY: All kernels require RDM, enabled on this function.
+    let mut cx = unsafe { kernel(chunks, bounds, src, src_stride, weight, 0) };
 
-    let bounds_size = bounds.size;
-
-    if bounds_size == 8 {
-        cx = convolve_32_items_unrolled::<8>(
-            dst.as_chunks_mut::<32>().0,
-            bounds,
-            src,
-            src_stride,
-            weight,
-            cx,
-        );
-    } else if bounds_size == 6 {
-        cx = convolve_32_items_unrolled::<6>(
-            dst.as_chunks_mut::<32>().0,
-            bounds,
-            src,
-            src_stride,
-            weight,
-            cx,
-        );
-    } else if bounds_size == 4 {
-        cx = convolve_32_items_unrolled::<4>(
-            dst.as_chunks_mut::<32>().0,
-            bounds,
-            src,
-            src_stride,
-            weight,
-            cx,
-        );
-    } else if bounds_size == 2 {
-        cx = convolve_32_items_unrolled::<2>(
-            dst.as_chunks_mut::<32>().0,
-            bounds,
-            src,
-            src_stride,
-            weight,
-            cx,
-        );
-    } else {
-        cx = convolve_32_items(
-            dst.as_chunks_mut::<32>().0,
-            bounds,
-            src,
-            src_stride,
-            weight,
-            cx,
-        );
-    }
-
-    let mut rem = dst.as_chunks_mut::<32>().1;
     cx = convolve_16_items(
         rem.as_chunks_mut::<16>().0,
         bounds,
@@ -703,7 +670,7 @@ mod tests {
         }
         for width in [1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65] {
             let stride = width + 5;
-            for taps in [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 24] {
+            for taps in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 24] {
                 for pattern in 0..3 {
                     let weights: Vec<i16> = (0..taps)
                         .map(|tap| match pattern {
