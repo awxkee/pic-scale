@@ -25,7 +25,7 @@ bytemuck = "1.25.2"
 jxl = "0.8.0"
 maroontree = { version = "0.1.19", default-features = false }
 fast_transpose = "0.2.8"
-jixel = "0.6.0"
+jixel = "0.6.1"
 hpvca = "0.2.6"
 hpvcd = "0.3.11"
 yuv = "0.8.23"
